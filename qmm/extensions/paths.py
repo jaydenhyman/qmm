@@ -340,7 +340,7 @@ def system_paths(
 def weighted_paths(G: nx.DiGraph, source: str, target: str) -> pd.DataFrame:
     """Calculate ratio of net to total path effects.
 
-    A path's weight is its sign times the weighted feedback of its complementary subsystem: a
+    A path's weight is minus its sign times the weighted feedback of its complementary subsystem: a
     count of terms by sign within one pathway. It is not the pathway weight of pathway_effects,
     which uses link strengths and nets each path before comparing paths.
 

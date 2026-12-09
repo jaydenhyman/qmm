@@ -1,0 +1,33 @@
+{
+  "description": "Demo model for the pathway tree: one input I, one output O, and state nodes A, B, X, C and D. B and X are predator and prey; X has no self-limitation, so a path through B without X leaves X with no cycle and is silenced. C and D compete, so the feedback of any complement holding both has an ambiguous sign. The dashed links A -> D and X -> O are uncertain and give four alternative models.",
+  "nodes": [
+    {"id": "I", "label": "Input"},
+    {"id": "A", "label": "A"},
+    {"id": "B", "label": "B"},
+    {"id": "X", "label": "X"},
+    {"id": "C", "label": "C"},
+    {"id": "D", "label": "D"},
+    {"id": "O", "label": "Output"}
+  ],
+  "edges": [
+    {"from": "I", "to": "A", "sign": 1},
+    {"from": "A", "to": "A", "sign": -1},
+    {"from": "A", "to": "O", "sign": 1},
+    {"from": "A", "to": "B", "sign": 1},
+    {"from": "B", "to": "A", "sign": -1},
+    {"from": "B", "to": "B", "sign": -1},
+    {"from": "B", "to": "O", "sign": 1},
+    {"from": "B", "to": "X", "sign": 1},
+    {"from": "X", "to": "B", "sign": -1},
+    {"from": "X", "to": "O", "sign": 1, "dashes": true},
+    {"from": "A", "to": "C", "sign": 1},
+    {"from": "C", "to": "A", "sign": -1},
+    {"from": "C", "to": "C", "sign": -1},
+    {"from": "D", "to": "D", "sign": -1},
+    {"from": "C", "to": "D", "sign": -1},
+    {"from": "D", "to": "C", "sign": -1},
+    {"from": "C", "to": "O", "sign": -1},
+    {"from": "D", "to": "O", "sign": -1},
+    {"from": "A", "to": "D", "sign": 1, "dashes": true}
+  ]
+}

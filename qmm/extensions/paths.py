@@ -292,6 +292,11 @@ def system_paths(
 ) -> pd.DataFrame:
     """Calculate combined effect of paths and complementary feedback.
 
+    The effects sum to the cumulative effect of source on target. This is an algebraic identity
+    for any matrix, but reading it as a press response needs a stable equilibrium, which this
+    function does not check. pathway_effects gives the pathway shares and pathway weight over
+    stable draws.
+
     Args:
         G: NetworkX DiGraph representing signed digraph model
         source: Source node (state or input)
@@ -335,6 +340,10 @@ def system_paths(
 def weighted_paths(G: nx.DiGraph, source: str, target: str) -> pd.DataFrame:
     """Calculate ratio of net to total path effects.
 
+    A path's weight is its sign times the weighted feedback of its complementary subsystem: a
+    count of terms by sign within one pathway. It is not the pathway weight of pathway_effects,
+    which uses link strengths and nets each path before comparing paths.
+
     Args:
         G: NetworkX DiGraph representing signed digraph model
         source: Source node (state or input)
@@ -376,6 +385,9 @@ def weighted_paths(G: nx.DiGraph, source: str, target: str) -> pd.DataFrame:
 
 def path_metrics(G: nx.DiGraph, source: str, target: str) -> pd.DataFrame:
     """Calculate comprehensive metrics for paths between nodes.
+
+    Stability is not checked: the system paths sum to the cumulative effect for any matrix, but
+    reading them as a press response needs a stable equilibrium.
 
     Args:
         G: NetworkX DiGraph representing signed digraph model
@@ -429,9 +441,9 @@ def path_metrics(G: nx.DiGraph, source: str, target: str) -> pd.DataFrame:
     )
     return paths_df
 
-_PATHWAY_COLUMNS = ["Length", "Path", "Sign", "Present", "Positive", "Negative", "Zero", "Mean", "Standard deviation",
-                    "5th percentile", "Lower quartile", "Median", "Upper quartile", "95th percentile", "Dominant", "Undefined"]
-_DRAW_COLUMNS = ["Draw", "Structure", "Path", "Present", "Effect", "Share"]
+_SHARE_STATS = ["Mean", "Standard deviation", "5th percentile", "Lower quartile", "Median", "Upper quartile", "95th percentile"]
+_PATHWAY_COLUMNS = ["Length", "Path", "Sign", "Present", "Positive", "Negative", "Zero", *_SHARE_STATS, "Dominant", "Undefined"]
+_DRAW_COLUMNS = ["Draw", "Structure", "Path", "Present", "Effect", "Share", "Pathway weight"]
 
 def _simulate_pathway_effects(
     G: nx.DiGraph,
@@ -518,6 +530,22 @@ def pathway_effects(
 ) -> pd.DataFrame:
     """Simulate the effect transmitted along each causal pathway from source to target.
 
+    For a positive press on source $i$, path $p$ to target $j$ has effect $e_p$ in a draw: its
+    path product times $\\det(-A)$ of the state nodes off the path. The effects sum to
+    $\\mathrm{adj}(-A)_{ji}$, the cumulative effect. The pathway share of $p$ is
+    $s_p = e_p / \\sum_q |e_q|$, which lies in $[-1, 1]$ and carries the path's sign. The pathway
+    weight is $w = \\sum_p s_p = \\mathrm{adj}(-A)_{ji} / \\sum_q |e_q|$: $\\pm 1$ when every path
+    has the same sign, near 0 when paths cancel. The press response divides each $e_p$ by
+    $\\det(-A)$, which cancels within a draw, so the adjoint and the inverse give the same shares.
+    Shares and weights are computed per stable draw, then summarised.
+
+    The pathway weight is the strength-based, pathway-level counterpart of weighted_effects
+    (Dambacher et al. 2003), which counts the terms of $\\mathrm{adj}(-A)_{ji}$ by sign only. It is
+    not the same and does not reduce to it at unit strengths, because each path's terms are netted
+    before absolute values are taken. weighted_paths gives a counted weight within one pathway's
+    complementary feedback. The decomposition is an algebraic identity for any matrix, but reading
+    it as a press response needs a stable equilibrium, so only stable draws are used.
+
     Args:
         G: NetworkX DiGraph representing signed digraph model
         source: Source node (state or input)
@@ -535,17 +563,18 @@ def pathway_effects(
         draws: Return one row per draw and path instead of the summary table.
 
     Returns:
-        pd.DataFrame: The summary table by default. A path's share in a draw is its effect
-        divided by the sum of the absolute effects of every path, so it carries the path's sign
-        and the shares of a draw sum to its net over absolute effect. A draw in which every path
-        has zero effect has no shares. The table gives pathway length, sign, share of draws
+        pd.DataFrame: The summary table by default. A draw in which every path has zero effect
+        has no shares and no pathway weight. The table gives pathway length, sign, share of draws
         containing every link of the path, sign frequencies, the mean, standard deviation and
         5th, 25th, 50th, 75th and 95th percentiles of the share over draws with shares, the
         share of those draws in which the path has the largest absolute effect (Dominant),
         and the share of draws without shares (Undefined), sorted by mean absolute share.
+        The same statistics of the pathway weight are in table.attrs["Pathway weight"], a dict
+        keyed by column name (NaN when no draw has shares).
         With draws=True, the table gives the draw's index in the stable simulations, the bit
         mask of its present uncertain interactions (Structure), the path, whether every link
-        of the path is present, and the path's effect and share.
+        of the path is present, the path's effect $e_p / \\det(-A)$ and share, and the draw's
+        pathway weight.
 
     References:
         - Levins, R. (1974). The qualitative analysis of partially specified systems. Annals of the New York Academy of Sciences 231, 123–138.
@@ -559,11 +588,18 @@ def pathway_effects(
         #    Length       Path Sign  Present  Positive  Negative  Zero  Mean  Standard deviation  5th percentile  Lower quartile  Median  Upper quartile  95th percentile  Dominant  Undefined
         # 0       2  (R, C, P)    +      1.0       1.0       0.0   0.0   1.0                 0.0             1.0             1.0     1.0             1.0              1.0       1.0        0.0
         # 1       1     (R, P)    +      1.0       0.0       0.0   1.0   0.0                 0.0             0.0             0.0     0.0             0.0              0.0       0.0        0.0
+
+        pathway_effects(load_digraph("snowshoe_rp"), 'R', 'P', n_sim=1000).attrs["Pathway weight"]
+        # {'Mean': 1.0, 'Standard deviation': 0.0, '5th percentile': 1.0, 'Lower quartile': 1.0, 'Median': 1.0,
+        #  'Upper quartile': 1.0, '95th percentile': 1.0}
         ```
     """
     _check_source_target(G, source, target)
     if not nx.has_path(G, source, target):
-        return pd.DataFrame(columns=_DRAW_COLUMNS if draws else _PATHWAY_COLUMNS)
+        table = pd.DataFrame(columns=_DRAW_COLUMNS if draws else _PATHWAY_COLUMNS)
+        if not draws:
+            table.attrs["Pathway weight"] = dict.fromkeys(_SHARE_STATS, np.nan)
+        return table
     path_nodes, terms, sims = _simulate_pathway_effects(G, source, target, n_sim, dist, seed, uncertain_interactions, pair_reciprocal, observe, sims)
     groups = {edge: i for i, group in enumerate(sims["interactions"]) for edge in group}
     structures = np.array(sims["structures"], dtype=object)
@@ -590,6 +626,7 @@ def pathway_effects(
     defined = total > 0
     shares = np.full(terms.shape, np.nan)
     shares[defined] = terms[defined] / total[defined, None]
+    weight = shares.sum(axis=1)
     if draws:
         n_paths = len(path_nodes)
         return pd.DataFrame(
@@ -600,19 +637,24 @@ def pathway_effects(
                 "Present": present.ravel(),
                 "Effect": terms.ravel(),
                 "Share": shares.ravel(),
+                "Pathway weight": np.repeat(weight, n_paths),
             }
         )
     signs = np.sign(terms)
-    defined_shares = shares[defined]
+    # The last column is the pathway weight, summarised like a path's share.
+    defined_shares = np.column_stack([shares, weight])[defined]
     n_defined = len(defined_shares)
+    n_columns = len(path_nodes) + 1
     if n_defined:
         quantiles = np.percentile(defined_shares, [5, 25, 50, 75, 95], axis=0)
         mean, magnitude = defined_shares.mean(axis=0), np.abs(defined_shares).mean(axis=0)
         dominant = np.bincount(size[defined].argmax(axis=1), minlength=len(path_nodes)) / n_defined
     else:
-        quantiles = np.full((5, len(path_nodes)), np.nan)
-        mean = magnitude = dominant = np.full(len(path_nodes), np.nan)
-    sd = defined_shares.std(axis=0, ddof=1) if n_defined > 1 else np.full(len(path_nodes), np.nan)
+        quantiles = np.full((5, n_columns), np.nan)
+        mean = magnitude = np.full(n_columns, np.nan)
+        dominant = np.full(len(path_nodes), np.nan)
+    sd = defined_shares.std(axis=0, ddof=1) if n_defined > 1 else np.full(n_columns, np.nan)
+    stats = dict(zip(_SHARE_STATS, [mean, sd, *quantiles]))
     paths_df = pd.DataFrame(
         {
             "Length": [len(path) - 1 for path in path_nodes],
@@ -622,16 +664,12 @@ def pathway_effects(
             "Positive": (signs > 0).mean(axis=0),
             "Negative": (signs < 0).mean(axis=0),
             "Zero": (signs == 0).mean(axis=0),
-            "Mean": mean,
-            "Standard deviation": sd,
-            "5th percentile": quantiles[0],
-            "Lower quartile": quantiles[1],
-            "Median": quantiles[2],
-            "Upper quartile": quantiles[3],
-            "95th percentile": quantiles[4],
+            **{name: values[:-1] for name, values in stats.items()},
             "Dominant": dominant,
             "Undefined": 1 - n_defined / len(terms),
         }
     )
-    order = np.argsort(-np.nan_to_num(magnitude), kind="stable")
-    return paths_df.iloc[order].reset_index(drop=True)
+    order = np.argsort(-np.nan_to_num(magnitude[:-1]), kind="stable")
+    paths_df = paths_df.iloc[order].reset_index(drop=True)
+    paths_df.attrs["Pathway weight"] = {name: float(values[-1]) for name, values in stats.items()}
+    return paths_df

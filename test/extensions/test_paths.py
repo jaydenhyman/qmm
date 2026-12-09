@@ -553,6 +553,54 @@ def test_pathway_effects_draws_shares_sum_to_net_over_absolute_inp1_out1_snowsho
     assert len(table) == 300 * 4 and np.allclose(result, expected)
 
 
+def test_pathway_effects_draws_shares_sum_to_pathway_weight_inp1_out1_snowshoe_io(snowshoe_io):
+    draws = pathway_effects(snowshoe_io, "Inp1", "Out1", n_sim=300, seed=1, draws=True).groupby("Draw")
+    result = draws["Share"].sum().to_numpy()
+    expected = draws["Pathway weight"].first().to_numpy()
+    assert (draws["Pathway weight"].nunique() == 1).all()
+    assert np.allclose(result, expected)
+
+
+def test_pathway_effects_pathway_weight_is_adjoint_over_absolute_effects_mesocosm(mesocosm):
+    nodes = get_nodes(mesocosm, "state")
+    sims = get_simulations(mesocosm, n_sim=20, seed=3, perturb=("P", 1), return_samples=True)
+    table = pathway_effects(mesocosm, "P", "C1", sims=sims, draws=True)
+    paths = list(nx.all_simple_paths(mesocosm, "P", "C1"))
+    expected = []
+    for draw in range(20):
+        A = np.zeros((len(nodes), len(nodes)))
+        for u, v, sign in mesocosm.edges(data="sign"):
+            A[nodes.index(v), nodes.index(u)] = sign * sims["samples"][f"a_{v},{u}"][draw]
+        adjoint = np.linalg.det(-A) * np.linalg.inv(-A)[nodes.index("C1"), nodes.index("P")]
+        effects = []
+        for path in paths:
+            off = [nodes.index(n) for n in nodes if n not in path]
+            product = np.prod([A[nodes.index(v), nodes.index(u)] for u, v in zip(path, path[1:])])
+            effects.append(product * np.linalg.det(-A[np.ix_(off, off)]))
+        expected.append(adjoint / np.abs(effects).sum())
+    result = table.groupby("Draw")["Pathway weight"].first().to_numpy()
+    assert len(paths) == 8 and np.ptp(np.sign(expected)) == 2
+    assert np.allclose(result, expected)
+
+
+def test_pathway_effects_pathway_weight_summary_matches_draws_inp1_out1_snowshoe_io(snowshoe_io):
+    kwargs = dict(source="Inp1", target="Out1", n_sim=300, seed=1)
+    result = pathway_effects(snowshoe_io, **kwargs).attrs["Pathway weight"]
+    weight = pathway_effects(snowshoe_io, draws=True, **kwargs).groupby("Draw")["Pathway weight"].first()
+    expected = dict(zip(result, [weight.mean(), weight.std(), *np.percentile(weight, [5, 25, 50, 75, 95])]))
+    assert list(result) == ["Mean", "Standard deviation", "5th percentile", "Lower quartile", "Median",
+                            "Upper quartile", "95th percentile"]
+    assert result == pytest.approx(expected)
+
+
+def test_pathway_effects_pathway_weight_nan_without_shares(self_limited_pair, singular_complement):
+    tables = [pathway_effects(self_limited_pair, "A", "B", n_sim=10),
+              pathway_effects(singular_complement, "S", "S", n_sim=200, seed=1)]
+    result = [np.isnan(list(table.attrs["Pathway weight"].values())).all() for table in tables]
+    expected = [True, True]
+    assert result == expected
+
+
 def test_pathway_effects_draws_keep_simulation_indices_under_observe(snowshoe_io):
     sims = get_simulations(snowshoe_io, n_sim=200, seed=1, perturb=("Inp1", 1), return_samples=True)
     table = pathway_effects(snowshoe_io, "Inp1", "Out1", observe="Out1:+", sims=sims, draws=True)
@@ -650,7 +698,7 @@ def test_pathway_effects_no_path_returns_empty_table(self_limited_pair):
 
 def test_pathway_effects_draws_no_path_returns_empty_table(self_limited_pair):
     result = pathway_effects(self_limited_pair, "A", "B", n_sim=10, draws=True)
-    assert result.empty and list(result.columns) == ["Draw", "Structure", "Path", "Present", "Effect", "Share"]
+    assert result.empty and list(result.columns) == ["Draw", "Structure", "Path", "Present", "Effect", "Share", "Pathway weight"]
 
 
 def test_pathway_effects_follows_graph_edits(self_limited_pair):

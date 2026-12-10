@@ -17,18 +17,21 @@ negative and zero; files end in -signed. The tree on the left is
 the notebook's code unchanged. --two-panel draws the notebook's Sign and Contribution panels.
 
 --cases draws a box plot of each pathway's signed share s_p = e_p / sum_q |e_q| (header "Effect",
-x axis "Weight") over the stable draws where it is present, then three columns: Negative (%) and
-Positive (%), the percent of those draws with each sign (0 and 0 for a silenced pathway, whose
-complementary subsystem has no feedback), and Presence (%), the percent of pooled stable draws whose
-sampled structure holds every link of the pathway. Branches are dashed from their first uncertain
-link on. Remaining sums the omitted pathways. Net is the box plot of w = sum_p s_p over all draws,
-on the same axis, with the same two sign columns. There is no legend. The console also prints Net's
-sign-determinacy category from the CCZ paper (Increase, Likely increase, Indeterminate, Likely
-decrease, Decrease: qmm's table_of_predictions with its default cutoffs 0.8 and 0.95, applied to the
-proportion of draws with the more frequent sign, as qmm's numerical_simulations does).
-Each pathway's class from qmm's weighted_paths is checked against
-its draws: a 0 / 0 row must be silenced, and a determined sign must hold in every draw.
-TOLERANCE > 0 counts |w| < TOLERANCE as neither sign in the Net columns (threshold_check.py found no
+x axis "Weight") over the stable draws where it is present, then Negative (%) and Positive (%), the
+percent of those draws with each sign (0 and 0 for a silenced pathway, whose complementary subsystem
+has no feedback), and Presence (%), the percent of pooled stable draws whose sampled structure holds
+every link of the pathway. PRESENCE = "auto" keeps Presence (%) only when some pathway is missing
+from some stable draws; True or False forces it. Nodes are named by the model's own label attribute
+(its id when it has none), wrapped at WRAP characters, and rows are 1.5 times taller when a label
+wraps. Branches are dashed from their first uncertain link on. Remaining sums the omitted pathways.
+All pathways is the box plot of w = sum_p s_p over all draws, on the same axis, with the same two
+sign columns. There is no legend. The console also prints that row's sign-determinacy category from
+the CCZ paper (Increase, Likely increase, Indeterminate, Likely decrease, Decrease: qmm's
+table_of_predictions with its default cutoffs 0.8 and 0.95, applied to the proportion of draws with
+the more frequent sign, as qmm's numerical_simulations does). Each pathway's class from qmm's
+weighted_paths is checked against its draws: a 0 / 0 row must be silenced, and a determined sign
+must hold in every draw.
+TOLERANCE > 0 counts |w| < TOLERANCE as neither sign in the All pathways columns (threshold_check.py found no
 case for a band, so it is 0).
 Files end in -cases. demo-all is a small model built to show every case (demo-all-cases.json, beside
 this script). Its dashed links set inclusion probabilities, which only qmm's edge-priors branch
@@ -38,6 +41,7 @@ honours, so run it with such a qmm first on PYTHONPATH; the script stops if qmm 
 import json
 import sys
 from pathlib import Path
+from textwrap import fill
 
 import matplotlib
 
@@ -48,7 +52,9 @@ OUT = Path(__file__).parent / "figures"
 CCZ = Path.home() / "Documents/Code/phd/docs/models/ccz.json"
 CCZ_PAPER = Path.home() / "Documents/Code/ecosystem-assessment-ccz/data/ccz.json"  # has the activity nodes A1 to A3b
 DEMO = Path(__file__).parent / "demo-all-cases.json"
-TOLERANCE = 0  # |w| below this counts as neither sign in the --cases Net row; 0 gives the plain sign split
+TOLERANCE = 0  # |w| below this counts as neither sign in the --cases All pathways row; 0 gives the plain sign split
+PRESENCE = "auto"  # --cases Presence (%) column: "auto" keeps it only when some pathway is missing from some draws
+WRAP = 18  # --cases wraps node labels longer than this many characters
 # Category names from the legend of the CCZ paper's supplementary notebook, keyed by qmm's prediction symbols.
 CATEGORIES = {"+": "Increase", "(+)": "Likely increase", "?": "Indeterminate", "(−)": "Likely decrease",
               "−": "Decrease", "0": "No change"}
@@ -68,7 +74,7 @@ pathway = "ensemble"
 source, target = "{source}", "{target}"
 paths_shown = 10
 route_view = "tree"
-route_names = "ids"
+route_names = "{route_names}"
 """
 SHARE_LABEL = """
 def share_label(value):
@@ -216,12 +222,16 @@ if mode == "cases":
                      '        elif kind in ("+", "_", "*"):')
     tree = plotting[plotting.index("def plot_pathways("):plotting.index("    summary_signs = ")]
     tree = patch(tree, "def plot_pathways(table, shares, total, certain, total_certain, varying, remaining=None):",
-                 "def plot_cases(table, values, cells, varying, remaining=None):")
-    tree = patch(tree, '    summaries = ["Cumulative effect"]\n', '    summaries = ["Net"]\n')
+                 "def plot_cases(table, values, cells, titles, varying, remaining=None):")
+    tree = patch(tree, "    name = {node: label[node] if route_names == \"labels\" else node for route in routes for node in route}\n",
+                 "    name = {node: fill(label[node], WRAP) if route_names == \"labels\" else node for route in routes for node in route}\n")
+    tree = patch(tree, "    text_width = {node: TextPath((0, 0), name[node], size=10).get_extents().width / 72 for node in name}\n",
+                 "    text_width = {node: max(TextPath((0, 0), line, size=10).get_extents().width / 72\n"
+                 "                            for line in name[node].split(\"\\n\")) for node in name}\n")
+    tree = patch(tree, '    summaries = ["Cumulative effect"]\n', '    summaries = ["All pathways"]\n')
     tree = patch(tree, "    sign_left = route_width + 0.25\n    contribution_left = sign_left + axis_width + 0.5\n"
                  "    fig_width = contribution_left + axis_width\n",
                  "    width = lambda texts, size=10: max(TextPath((0, 0), text, size=size).get_extents().width / 72 for text in texts)\n"
-                 "    titles = [\"Negative (%)\", \"Positive (%)\", \"Presence (%)\"]\n"
                  "    panel_left = route_width + 0.25\n"
                  "    lefts = [panel_left + 2 * axis_width + 0.4]\n"
                  "    for title in titles[:-1]:\n"
@@ -233,7 +243,7 @@ if mode == "cases":
     # Dash every segment from the first uncertain link on.
     tree = patch(tree, 'linestyle="--" if link in varying else "-"))',
                  'linestyle="--" if set(zip(routes[first][:k], routes[first][1:k + 1])) & varying else "-"))')
-    plotting += "\n\n" + tree + CASES_PANEL
+    plotting += f"\n\nfrom textwrap import fill\nWRAP = {WRAP}\n\n" + tree + CASES_PANEL
 elif mode == "signed":
     pathways = patch(pathways, "    plot_pathways(shown, shown_shares, total, path_certain, total_certain, varying, remaining)",
                      "    pass")
@@ -258,7 +268,7 @@ for name in names:
         if not hasattr(qmm.core.helper, "_inclusion_probabilities"):
             sys.exit("demo-all sets edge inclusion probabilities; this qmm would ignore them (use qmm's edge-priors branch)")
     ns = {}
-    for code in (setup, SETTINGS.format(load=load, source=source, target=target), cells[5], plotting, press, pathways):
+    for code in (setup, SETTINGS.format(load=load, source=source, target=target, route_names="labels" if mode == "cases" else "ids"), cells[5], plotting, press, pathways):
         exec(code, ns)
     np = ns["np"]
     print(f"{name}: {source} -> {target}, {len(ns['table'])} paths")
@@ -284,8 +294,15 @@ for name in names:
         positive, negative = np.mean(weight > 0), np.mean(weight < 0)
         dominant = -negative if negative > positive else positive  # as qmm's numerical_simulations(mode="dominant")
         category = CATEGORIES[table_of_predictions(np.array([[dominant]])).iat[0, 0]]
+        # judge every pathway, not just the drawn rows: Remaining is present when any omitted pathway is
+        show_presence = PRESENCE is True or (PRESENCE == "auto" and bool((ns["table"]["Present"] < 1).any()))
+        titles = ["Negative (%)", "Positive (%)"] + ["Presence (%)"] * show_presence
+        counts = [cell[:len(titles)] for cell in counts]
+        if any("\n" in fill(ns["label"][node], WRAP) for path in ns["shown"]["Path"] for node in path):
+            ns["row_height"] *= 1.5  # room for two-line node labels
         remaining = (None, len(ns["omitted"])) if ns["omitted"] else None
-        ns["plot_cases"](ns["shown"], shown + [weight], counts, ns["varying"], remaining)
+        ns["plot_cases"](ns["shown"], shown + [weight], counts, titles, ns["varying"], remaining)
+        print(f"  Presence (%) column: {'kept' if show_presence else 'dropped'}")
         if name == "demo-all":
             assert {"Positive", "Negative", "Zero", "Ambiguous"} <= set(kinds), kinds
             assert any(0 < here.mean() < 1 for here in present) and (weight > 0).any() and (weight < 0).any()
@@ -296,7 +313,7 @@ for name in names:
         print("  | Row | Class | Negative (%) | Positive (%) | Presence (%) | Median share |")
         for row, kind, cell, value in zip(rows, kinds + [""] * len(rows), counts, shown + [weight]):
             print(f"  | {row} | {kind} | {' | '.join(cell)} | {np.median(value):.3f} |")
-        print(f"  Net: {category}; dominant {dominant:.4f}; {100 * np.mean(weight > 0):.2f}% > 0, {100 * np.mean(weight < 0):.2f}% < 0, "
+        print(f"  All pathways: {category}; dominant {dominant:.4f}; {100 * np.mean(weight > 0):.2f}% > 0, {100 * np.mean(weight < 0):.2f}% < 0, "
               f"{100 * np.mean(weight == 0):.2f}% exactly 0, median {np.median(weight):.3f}")
         path = path.with_name(path.stem + "-cases.png")
     elif mode == "signed":

@@ -294,7 +294,9 @@ def system_paths(
 
     The effects sum to the cumulative effect of source on target. This is an algebraic identity
     for any matrix, but reading it as a press response needs a stable equilibrium, which this
-    function does not check. pathway_effects gives the pathway shares and pathway weight over
+    function does not check. In the symbolic and signed forms each effect is $P_p F_{\\bar p}$, with
+    $F_{\\bar p}$ as $\\det(-A)$ of the state nodes off the path, which is minus the value
+    complementary_feedback returns. pathway_effects gives the weights $w_p$ and $w_{ij}$ over
     stable draws.
 
     Args:
@@ -341,8 +343,8 @@ def weighted_paths(G: nx.DiGraph, source: str, target: str) -> pd.DataFrame:
     """Calculate ratio of net to total path effects.
 
     A path's weight is minus its sign times the weighted feedback of its complementary subsystem: a
-    count of terms by sign within one pathway. It is not the pathway weight of pathway_effects,
-    which uses link strengths and nets each path before comparing paths.
+    count of terms by sign within one pathway. It is not the weight $w_p$ of
+    pathway_effects, which uses link strengths and nets each path before comparing paths.
 
     Args:
         G: NetworkX DiGraph representing signed digraph model
@@ -530,21 +532,32 @@ def pathway_effects(
 ) -> pd.DataFrame:
     """Simulate the effect transmitted along each causal pathway from source to target.
 
-    For a positive press on source $i$, path $p$ to target $j$ has effect $e_p$ in a draw: its
-    path product times $\\det(-A)$ of the state nodes off the path. The effects sum to
-    $\\mathrm{adj}(-A)_{ji}$, the cumulative effect. The pathway share of $p$ is
-    $s_p = e_p / \\sum_q |e_q|$, which lies in $[-1, 1]$ and carries the path's sign. The pathway
-    weight is $w = \\sum_p s_p = \\mathrm{adj}(-A)_{ji} / \\sum_q |e_q|$: $\\pm 1$ when every path
-    has the same sign, near 0 when paths cancel. The press response divides each $e_p$ by
-    $\\det(-A)$, which cancels within a draw, so the adjoint and the inverse give the same shares.
-    Shares and weights are computed per stable draw, then summarised.
+    Indices follow Levins and Dambacher (matrix order): $A = [a_{uv}]$ is the community matrix,
+    with $a_{uv}$ the direct effect of $v$ on $u$; $i$ is the response node, $j$ the pressed node,
+    and $w_{ij}$ describes the response of $i$ to a positive press on $j$. Each pathway $p$ is one
+    simple directed pathway from $j$ to $i$, and $q$ runs over all such pathways, including $p$.
+    The signed weight of $p$ is
+    $w_p = P_p F_{\\bar p} \\,/\\, \\sum_{q\\,:\\,j \\to i} |P_q F_{\\bar q}|$, in $[-1, 1]$,
+    where $P_p$ is the product of the link coefficients along $p$, $\\bar p$ is the set of nodes
+    not on $p$, and $F_{\\bar p}$ is the feedback of the subsystem $\\bar p$ (Levins'
+    complementary feedback), 1 when $\\bar p$ is empty. $F_{\\bar p}$ has its sign built in, as
+    $\\det(-A)$ of the nodes in $\\bar p$; complementary_feedback returns Levins' signed value,
+    which is minus this (-1 when $\\bar p$ is empty). Weights add: any set of pathways, such as
+    those not shown, has the sum of its $w_p$ as its weight, and summing over all pathways gives
+    the All pathways weight $w_{ij}$, which has the same sign as $(-A)^{-1}_{ij}$ in a stable
+    draw. $w_{ij}$ is $\\pm 1$ when every pathway has the same sign and near 0 when they cancel.
+    Inputs and outputs are extra nodes of the augmented graph: their links are ordinary links of a
+    pathway, and $\\bar p$ holds state nodes only, so a direct input-to-output pathway, which
+    touches no state node, has the whole system as its complementary subsystem. Weights are
+    computed per stable draw, then summarised.
 
-    The pathway weight is the strength-based, pathway-level counterpart of weighted_effects
-    (Dambacher et al. 2003), which counts the terms of $\\mathrm{adj}(-A)_{ji}$ by sign only. It is
-    not the same and does not reduce to it at unit strengths, because each path's terms are netted
-    before absolute values are taken. weighted_paths gives a counted weight within one pathway's
-    complementary feedback. The decomposition is an algebraic identity for any matrix, but reading
-    it as a press response needs a stable equilibrium, so only stable draws are used.
+    Unlike the count-based weighted prediction $W$ of Dambacher et al. (2002)
+    (weighted_predictions_matrix), which counts the terms of the press response by sign with every
+    strength set to 1, $w_{ij}$ uses link strengths and nets the terms within each pathway before
+    taking absolute values, so it need not equal $W$ even at unit strengths. weighted_paths gives a
+    counted weight within one pathway's complementary feedback. The decomposition is an algebraic
+    identity for any matrix, but reading it as a press response needs a stable equilibrium, so
+    only stable draws are used.
 
     Args:
         G: NetworkX DiGraph representing signed digraph model
@@ -564,21 +577,23 @@ def pathway_effects(
 
     Returns:
         pd.DataFrame: The summary table by default. A draw in which every path has zero effect
-        has no shares and no pathway weight. The table gives pathway length, sign, share of draws
-        containing every link of the path, sign frequencies, the mean, standard deviation and
-        5th, 25th, 50th, 75th and 95th percentiles of the share over draws with shares, the
-        share of those draws in which the path has the largest absolute effect (Dominant),
-        and the share of draws without shares (Undefined), sorted by mean absolute share.
-        The same statistics of the pathway weight are in table.attrs["Pathway weight"], a dict
-        keyed by column name (NaN when no draw has shares).
+        has no weights. The table gives pathway length, sign, share of draws containing every
+        link of the path, sign frequencies, the mean, standard deviation and 5th, 25th, 50th,
+        75th and 95th percentiles of the path's weight $w_p$ over draws with weights,
+        the share of those draws in which the path has the largest absolute effect (Dominant),
+        and the share of draws without weights (Undefined), sorted by mean absolute weight.
+        The same statistics of $w_{ij}$ are in table.attrs["Pathway weight"], a dict keyed by
+        column name (NaN when no draw has weights).
         With draws=True, the table gives the draw's index in the stable simulations, the bit
         mask of its present uncertain interactions (Structure), the path, whether every link
-        of the path is present, the path's effect $e_p / \\det(-A)$ and share, and the draw's
-        pathway weight.
+        of the path is present, the path's effect $P_p F_{\\bar p} / \\det(-A)$ (its term of
+        $(-A)^{-1}_{ij}$), its weight $w_p$ (Share), and the draw's $w_{ij}$
+        (Pathway weight).
 
     References:
         - Levins, R. (1974). The qualitative analysis of partially specified systems. Annals of the New York Academy of Sciences 231, 123–138.
         - Puccia, C.J., Levins, R. (1985). Qualitative Modeling of Complex Systems: An Introduction to Loop Analysis and Time Averaging. Harvard University Press.
+        - Dambacher, J.M., Li, H.W., Rossignol, P.A. (2002). Relevance of Community Structure in Assessing Indeterminacy of Ecological Predictions. Ecology 83, 1372–1385.
         - Dambacher, J.M., Li, H.W., Rossignol, P.A. (2003). Qualitative predictions in model ecosystems. Ecological Modelling 161, 79–93.
 
     Examples:

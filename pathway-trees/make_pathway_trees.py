@@ -1,4 +1,4 @@
-"""Render the qmm-plotting pathway breakdown tree for three models with the pathway-weight branch of qmm.
+r"""Render the qmm-plotting pathway breakdown tree for three models with the pathway-weight branch of qmm.
 
 Run from this folder with the worktree's environment:
     qmm-pathway-weight/.venv/bin/python make_pathway_trees.py [--two-panel | --cases] [name ...]
@@ -7,31 +7,37 @@ It runs the notebook's own code (cells 1, 5, 6, 10 and 12 of
 ~/Documents/Code/qmm-plotting/qmm-plotting.ipynb, read only) with the settings below.
 qmm 0.7.0 removed the Contribution column the notebook reads, so two lines are adapted:
 the no-effect check uses Undefined, and branches are ranked by table order, which is mean
-absolute share. The bar chart in cell 10 is not drawn.
+absolute weight. The bar chart in cell 10 is not drawn.
 
-By default the right side is one panel of signed shares, s_p = e_p / sum_q |e_q| in [-1, 1],
-with Remaining as the summed s_p of the omitted paths and Cumulative effect as the pathway
-weight w from pathway_effects(..., draws=True). Boxes are coloured by the more frequent nonzero
+Notation (matrix order): i is the response node and j the pressed node. For one simple directed
+pathway p from j to i, w_p = P_p F_{\bar p} / sum_{q : j -> i} |P_q F_{\bar q}|, where q runs over all
+pathways from j to i, P_p is the product of the link coefficients along p, and F_{\bar p} is the
+feedback of the subsystem \bar p of nodes not on p (Levins' complementary feedback with its sign built
+in, det(-A) of those nodes, 1 when \bar p is empty). Weights add: a set of pathways weighs the sum of
+their w_p, and all pathways give the All pathways weight w_ij, with the sign of (-A)^-1_ij.
+pathway_effects(..., draws=True) gives w_p as Share and w_ij as Pathway weight.
+
+By default the right side is one panel of pathway weights w_p in [-1, 1], with Remaining as the
+sum of w_p over the omitted paths and Cumulative effect as w_ij from pathway_effects(..., draws=True). Boxes are coloured by the more frequent nonzero
 sign (grey when always zero), and each row is labelled with its percent of draws positive,
 negative and zero; files end in -signed. The tree on the left is
 the notebook's code unchanged. --two-panel draws the notebook's Sign and Contribution panels.
 
---cases draws a box plot of each pathway's signed share s_p = e_p / sum_q |e_q| (header "Effect",
+--cases draws a box plot of each pathway's weight w_p (header "Effect",
 x axis "Weight") over the stable draws where it is present, then Negative (%) and Positive (%), the
-percent of those draws with each sign (0 and 0 for a silenced pathway, whose complementary subsystem
-has no feedback), and Presence (%), the percent of pooled stable draws whose sampled structure holds
+percent of those draws with each sign (0 and 0 for a silenced pathway, whose F_{\bar p} is 0), and Presence (%), the percent of pooled stable draws whose sampled structure holds
 every link of the pathway. PRESENCE = "auto" keeps Presence (%) only when some pathway is missing
 from some stable draws; True or False forces it. Nodes are named by the model's own label attribute
 (its id when it has none), wrapped at WRAP characters, and rows are 1.5 times taller when a label
 wraps. Branches are dashed from their first uncertain link on. Remaining sums the omitted pathways.
-All pathways is the box plot of w = sum_p s_p over all draws, on the same axis, with the same two
+All pathways is the box plot of w_ij = sum_p w_p over all draws, on the same axis, with the same two
 sign columns. There is no legend. The console also prints that row's sign-determinacy category from
 the CCZ paper (Increase, Likely increase, Indeterminate, Likely decrease, Decrease: qmm's
 table_of_predictions with its default cutoffs 0.8 and 0.95, applied to the proportion of draws with
 the more frequent sign, as qmm's numerical_simulations does). Each pathway's class from qmm's
 weighted_paths is checked against its draws: a 0 / 0 row must be silenced, and a determined sign
 must hold in every draw.
-TOLERANCE > 0 counts |w| < TOLERANCE as neither sign in the All pathways columns (threshold_check.py found no
+TOLERANCE > 0 counts |w_ij| < TOLERANCE as neither sign in the All pathways columns (threshold_check.py found no
 case for a band, so it is 0).
 Files end in -cases. demo-all is a small model built to show every case (demo-all-cases.json, beside
 this script). Its dashed links set inclusion probabilities, which only qmm's edge-priors branch
@@ -197,8 +203,8 @@ def signed_rows(ns, source, target):
     names.append("Cumulative effect (pathway weight)")
     assert max(share_gap, weight_gap, partition_gap) <= 1e-9, (share_gap, weight_gap, partition_gap)
     assert np.all(np.abs(shares) <= 1) and all(np.all(np.abs(value) <= 1 + 1e-12) for value in values)
-    print(f"  checks: max |s_p - Share| {share_gap:.1e}, max |sum s_p - w| {weight_gap:.1e}, "
-          f"max |rows - w| {partition_gap:.1e}, all s_p in [-1, 1], absent paths exactly 0, {len(weight)} draws")
+    print(f"  checks: max |w_p - Share| {share_gap:.1e}, max |sum_p w_p - w_ij| {weight_gap:.1e}, "
+          f"max |rows - w_ij| {partition_gap:.1e}, all w_p in [-1, 1], absent paths exactly 0, {len(weight)} draws")
     return names, values, here
 
 
@@ -310,7 +316,7 @@ for name in names:
         for bit, group in enumerate(ns["sims"]["interactions"]):
             print(f"  {' and '.join(f'{u}→{v}' for u, v in group)}: inclusion {ns['G'].edges[group[0]].get('inclusion')}, "
                   f"present in {np.mean(codes >> bit & 1):.1%} of stable draws")
-        print("  | Row | Class | Negative (%) | Positive (%) | Presence (%) | Median share |")
+        print("  | Row | Class | Negative (%) | Positive (%) | Presence (%) | Median w_p |")
         for row, kind, cell, value in zip(rows, kinds + [""] * len(rows), counts, shown + [weight]):
             print(f"  | {row} | {kind} | {' | '.join(cell)} | {np.median(value):.3f} |")
         print(f"  All pathways: {category}; dominant {dominant:.4f}; {100 * np.mean(weight > 0):.2f}% > 0, {100 * np.mean(weight < 0):.2f}% < 0, "
@@ -325,7 +331,7 @@ for name in names:
         remaining = (None, len(ns["omitted"])) if ns["omitted"] else None
         route_width = ns["plot_signed"](ns["shown"], values, kinds, exact, ns["varying"], remaining)
         print(f"  route width {route_width:.4f} in")
-        print("  | Row | Median s_p | % positive | % negative | % no effect | Box colour | Label |")
+        print("  | Row | Median w_p | % positive | % negative | % no effect | Box colour | Label |")
         for row, value, kind, star in zip(rows, values, kinds, exact):
             print(f"  | {row}{' ★' if star else ''} | {np.median(value):.3f} | {100 * np.mean(value > 0):.1f} | "
                   f"{100 * np.mean(value < 0):.1f} | {100 * np.mean(value == 0):.1f} | {kind} | {ns['share_label'](value)} |")

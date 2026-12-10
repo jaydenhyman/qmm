@@ -1,4 +1,4 @@
-"""Test the |w| < tolerance band ("no change") of the pathway weight w across many models.
+"""Test the |w_ij| < tolerance band ("no change") of the pathway weight w_ij across many models.
 
 Run from this folder with the PR-branch environment (plain qmm, no edge priors):
     qmm-pathway-weight/.venv/bin/python threshold_check.py

@@ -16,16 +16,17 @@ sign (grey when always zero), and each row is labelled with its percent of draws
 negative and zero; files end in -signed. The tree on the left is
 the notebook's code unchanged. --two-panel draws the notebook's Sign and Contribution panels.
 
---cases draws a box plot of each pathway's signed share s_p = e_p / sum_q |e_q| (x axis "Effect")
-over the stable draws where it is present, then three columns: Negative (%) and Positive (%), the
-percent of those draws with each sign (0 and 0 for a silenced pathway, whose complementary subsystem
-has no feedback), and Presence (%), the percent of pooled stable draws whose sampled structure holds
-every link of the pathway. Branches are dashed from their first uncertain link on. Remaining sums the
-omitted pathways. Net is the box plot of w = sum_p s_p over all draws, on the same axis, with the
-same two sign columns and, beside the box, the sign-determinacy category of the CCZ paper (Increase,
-Likely increase, Indeterminate, Likely decrease, Decrease: qmm's table_of_predictions with its
-default cutoffs 0.8 and 0.95, applied to the proportion of draws with the more frequent sign, as
-qmm's numerical_simulations does). Each pathway's class from qmm's weighted_paths is checked against
+--cases draws a box plot of each pathway's signed share s_p = e_p / sum_q |e_q| (header "Effect",
+x axis "Strength") over the stable draws where it is present, then three columns: Negative (%) and
+Positive (%), the percent of those draws with each sign (0 and 0 for a silenced pathway, whose
+complementary subsystem has no feedback), and Presence (%), the percent of pooled stable draws whose
+sampled structure holds every link of the pathway. Branches are dashed from their first uncertain
+link on. Remaining sums the omitted pathways. Net is the box plot of w = sum_p s_p over all draws,
+on the same axis, with the same two sign columns. There is no legend. The console also prints Net's
+sign-determinacy category from the CCZ paper (Increase, Likely increase, Indeterminate, Likely
+decrease, Decrease: qmm's table_of_predictions with its default cutoffs 0.8 and 0.95, applied to the
+proportion of draws with the more frequent sign, as qmm's numerical_simulations does).
+Each pathway's class from qmm's weighted_paths is checked against
 its draws: a 0 / 0 row must be silenced, and a determined sign must hold in every draw.
 TOLERANCE > 0 counts |w| < TOLERANCE as neither sign in the Net columns (threshold_check.py found no
 case for a band, so it is 0).
@@ -122,22 +123,16 @@ CASES_PANEL = """    from matplotlib.transforms import blended_transform_factory
                   showcaps=False, manage_ticks=False, medianprops=line, boxprops=line, whiskerprops=line)
     for artist in panel.lines:
         artist.set_clip_on(False)
-    panel.set(xlim=(-1, 1), ylim=tree.get_ylim(), yticks=[], xticks=[-1, -0.5, 0, 0.5, 1], xlabel="Effect")
+    panel.set(xlim=(-1, 1), ylim=tree.get_ylim(), yticks=[], xticks=[-1, -0.5, 0, 0.5, 1], xlabel="Strength")
     panel.spines[["top", "right", "left"]].set_visible(False)
-    panel.text(1.04, y[-1], category, fontsize=8, va="center")
     columns = blended_transform_factory(fig.transFigure, panel.transData)
     heading = (0.68 + height) / (height + 1.0)
     fig.text(0, heading, "Pathway", va="bottom")
+    fig.text((panel_left + axis_width) / fig_width, heading, "Effect", ha="center", va="bottom")
     for left, title, texts in zip(lefts, titles, zip(*cells)):
         fig.text(left / fig_width, heading, title, va="bottom")
         for row, text in zip(y, texts):
             panel.text((left + width([title]) / 2) / fig_width, row, text, ha="center", va="center", transform=columns)
-    entries = [("Note", text) for text in notes]
-    if any(len(route) > 1 for route in routes):
-        entries += [(">", "Positive link"), ("o", "Negative link")]
-    if any(link in varying for route in routes for link in zip(route, route[1:])):
-        entries.append(("--", "Uncertain link"))
-    key(fig, entries, fig_width + 0.3, height + 0.6, "upper left")
     return route_width
 """
 
@@ -221,14 +216,14 @@ if mode == "cases":
                      '        elif kind in ("+", "_", "*"):')
     tree = plotting[plotting.index("def plot_pathways("):plotting.index("    summary_signs = ")]
     tree = patch(tree, "def plot_pathways(table, shares, total, certain, total_certain, varying, remaining=None):",
-                 "def plot_cases(table, values, cells, category, notes, varying, remaining=None):")
+                 "def plot_cases(table, values, cells, varying, remaining=None):")
     tree = patch(tree, '    summaries = ["Cumulative effect"]\n', '    summaries = ["Net"]\n')
     tree = patch(tree, "    sign_left = route_width + 0.25\n    contribution_left = sign_left + axis_width + 0.5\n"
                  "    fig_width = contribution_left + axis_width\n",
                  "    width = lambda texts, size=10: max(TextPath((0, 0), text, size=size).get_extents().width / 72 for text in texts)\n"
                  "    titles = [\"Negative (%)\", \"Positive (%)\", \"Presence (%)\"]\n"
                  "    panel_left = route_width + 0.25\n"
-                 "    lefts = [panel_left + 2 * axis_width + width([category], 8) + 0.4]\n"
+                 "    lefts = [panel_left + 2 * axis_width + 0.4]\n"
                  "    for title in titles[:-1]:\n"
                  "        lefts.append(lefts[-1] + width([title]) + 0.25)\n"
                  "    fig_width = lefts[-1] + width(titles[-1:]) + 0.1\n")
@@ -289,19 +284,8 @@ for name in names:
         positive, negative = np.mean(weight > 0), np.mean(weight < 0)
         dominant = -negative if negative > positive else positive  # as qmm's numerical_simulations(mode="dominant")
         category = CATEGORIES[table_of_predictions(np.array([[dominant]])).iat[0, 0]]
-        notes = [r"Effect: $e_p\,/\,\Sigma_q|e_q|$ in draws holding the pathway",
-                 "Negative (%), Positive (%): percent of those draws with each sign"]
-        if "Zero" in kinds:
-            notes.append("    0 and 0: silenced, no feedback off the path")
-        notes += ["Presence (%): stable draws holding the pathway",
-                  "Net: sum of the effects in each draw, over all draws",
-                  "    Increase, Decrease: one sign in at least 95% of draws",
-                  "    Likely increase, Likely decrease: 80% to 95%",
-                  "    Indeterminate: below 80%"]
-        if TOLERANCE:
-            notes.append(f"    |Net| below {TOLERANCE} counts as neither sign")
         remaining = (None, len(ns["omitted"])) if ns["omitted"] else None
-        ns["plot_cases"](ns["shown"], shown + [weight], counts, category, notes, ns["varying"], remaining)
+        ns["plot_cases"](ns["shown"], shown + [weight], counts, ns["varying"], remaining)
         if name == "demo-all":
             assert {"Positive", "Negative", "Zero", "Ambiguous"} <= set(kinds), kinds
             assert any(0 < here.mean() < 1 for here in present) and (weight > 0).any() and (weight < 0).any()

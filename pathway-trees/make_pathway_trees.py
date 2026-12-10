@@ -17,7 +17,7 @@ negative and zero; files end in -signed. The tree on the left is
 the notebook's code unchanged. --two-panel draws the notebook's Sign and Contribution panels.
 
 --cases draws a box plot of each pathway's signed share s_p = e_p / sum_q |e_q| (header "Effect",
-x axis "Strength") over the stable draws where it is present, then three columns: Negative (%) and
+x axis "Weight") over the stable draws where it is present, then three columns: Negative (%) and
 Positive (%), the percent of those draws with each sign (0 and 0 for a silenced pathway, whose
 complementary subsystem has no feedback), and Presence (%), the percent of pooled stable draws whose
 sampled structure holds every link of the pathway. Branches are dashed from their first uncertain
@@ -123,7 +123,7 @@ CASES_PANEL = """    from matplotlib.transforms import blended_transform_factory
                   showcaps=False, manage_ticks=False, medianprops=line, boxprops=line, whiskerprops=line)
     for artist in panel.lines:
         artist.set_clip_on(False)
-    panel.set(xlim=(-1, 1), ylim=tree.get_ylim(), yticks=[], xticks=[-1, -0.5, 0, 0.5, 1], xlabel="Strength")
+    panel.set(xlim=(-1, 1), ylim=tree.get_ylim(), yticks=[], xticks=[-1, -0.5, 0, 0.5, 1], xlabel="Weight")
     panel.spines[["top", "right", "left"]].set_visible(False)
     columns = blended_transform_factory(fig.transFigure, panel.transData)
     heading = (0.68 + height) / (height + 1.0)

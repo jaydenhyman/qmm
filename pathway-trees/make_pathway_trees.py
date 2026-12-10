@@ -39,15 +39,6 @@ weighted_paths is checked against its draws: a 0 / 0 row must be silenced, and a
 must hold in every draw.
 TOLERANCE > 0 counts |w_ij| < TOLERANCE as neither sign in the All pathways columns (threshold_check.py found no
 case for a band, so it is 0).
-Timing, on the right, is a box plot of each row's relative timing tau / tau_sys (pathway_timing.py).
-tau_p = -d/ds ln T_p(s) at s = 0 is the mean response time of the pathway's term T_p(s) =
-P_p F_{\bar p}(s) / det(sI - A), and tau_sys = tr((-A)^-1); a pathway through every state node has timing 1.
-Larger means the pathway acts later, so short direct pathways act first and long indirect ones later.
-A row shows only the draws where its value is a time in [0, 1]: draws where the pathway is silenced,
-its off-path subsystem is unstable, or its timing is negative are left out, and the grey note gives
-the percent of present draws left out, so a row's Timing box can rest on fewer draws than its Effect
-box. Remaining and All pathways take the same derivative of their summed T_p(s); for All pathways
-that is the full response entry, (-A)^-2_ij / (-A)^-1_ij between state nodes.
 Files end in -cases. demo-all is a small model built to show every case (demo-all-cases.json, beside
 this script). Its dashed links set inclusion probabilities, which only qmm's edge-priors branch
 honours, so run it with such a qmm first on PYTHONPATH; the script stops if qmm would ignore them.
@@ -57,8 +48,6 @@ import json
 import sys
 from pathlib import Path
 from textwrap import fill
-
-from pathway_timing import relative_timing, shown_timing, timing_terms
 
 import matplotlib
 
@@ -156,19 +145,6 @@ CASES_PANEL = """    from matplotlib.transforms import blended_transform_factory
         fig.text(left / fig_width, heading, title, va="bottom")
         for row, text in zip(y, texts):
             panel.text((left + width([title]) / 2) / fig_width, row, text, ha="center", va="center", transform=columns)
-    timing_panel = fig.add_axes([timing_left / fig_width, bottom, axis_width / fig_width, tall])
-    drawn = [(row, value) for row, value in zip(y, timing) if len(value)]
-    timing_panel.boxplot([value for _, value in drawn], orientation="horizontal", positions=[row for row, _ in drawn],
-                         widths=0.5, whis=(5, 95), showfliers=False, showcaps=False, manage_ticks=False,
-                         medianprops=line, boxprops=line, whiskerprops=line)
-    for artist in timing_panel.lines:
-        artist.set_clip_on(False)
-    timing_panel.set(xlim=(0, 1), ylim=tree.get_ylim(), yticks=[], xticks=[0, 0.5, 1], xlabel="Relative timing")
-    timing_panel.spines[["top", "right", "left"]].set_visible(False)
-    fig.text((timing_left + axis_width / 2) / fig_width, heading, "Timing", ha="center", va="bottom")
-    beside = blended_transform_factory(timing_panel.transAxes, timing_panel.transData)
-    for row, note in zip(y, notes):
-        timing_panel.text(1.06, row, note, transform=beside, va="center", fontsize=8, color="0.45")
     return route_width
 """
 
@@ -213,7 +189,6 @@ def signed_rows(ns, source, target):
     share_gap = np.abs(shares - draws["Share"].to_numpy().reshape(-1, n)).max()
     weight_gap = np.abs(shares.sum(axis=1) - weight).max()
     present = draws["Present"].to_numpy().reshape(-1, n)
-    ns["present_all"] = present
     assert (shares[~present] == 0).all()
     values = [shares[:, j] for j in ns["columns"]]
     here = [present[:, j] for j in ns["columns"]]
@@ -253,7 +228,7 @@ if mode == "cases":
                      '        elif kind in ("+", "_", "*"):')
     tree = plotting[plotting.index("def plot_pathways("):plotting.index("    summary_signs = ")]
     tree = patch(tree, "def plot_pathways(table, shares, total, certain, total_certain, varying, remaining=None):",
-                 "def plot_cases(table, values, cells, titles, varying, remaining=None, timing=(), notes=()):")
+                 "def plot_cases(table, values, cells, titles, varying, remaining=None):")
     tree = patch(tree, "    name = {node: label[node] if route_names == \"labels\" else node for route in routes for node in route}\n",
                  "    name = {node: fill(label[node], WRAP) if route_names == \"labels\" else node for route in routes for node in route}\n")
     tree = patch(tree, "    text_width = {node: TextPath((0, 0), name[node], size=10).get_extents().width / 72 for node in name}\n",
@@ -267,8 +242,7 @@ if mode == "cases":
                  "    lefts = [panel_left + 2 * axis_width + 0.4]\n"
                  "    for title in titles[:-1]:\n"
                  "        lefts.append(lefts[-1] + width([title]) + 0.25)\n"
-                 "    timing_left = lefts[-1] + width(titles[-1:]) + 0.45\n"
-                 "    fig_width = timing_left + axis_width + width([\"100% excluded\"], 8) + 0.25\n")
+                 "    fig_width = lefts[-1] + width(titles[-1:]) + 0.1\n")
     tree = patch(tree, "    bars = fig.add_axes([sign_left / fig_width, bottom, axis_width / fig_width, tall])\n"
                  "    contribution = fig.add_axes([contribution_left / fig_width, bottom, axis_width / fig_width, tall])\n",
                  "    panel = fig.add_axes([panel_left / fig_width, bottom, 2 * axis_width / fig_width, tall])\n")
@@ -332,30 +306,8 @@ for name in names:
         counts = [cell[:len(titles)] for cell in counts]
         if any("\n" in fill(ns["label"][node], WRAP) for path in ns["shown"]["Path"] for node in path):
             ns["row_height"] *= 1.5  # room for two-line node labels
-        # Timing: tau / tau_sys on the same draws; a row shows only draws where it is a time in [0, 1] (see pathway_timing)
-        kept, present_all, effects = ns["population"], ns["present_all"], ns["terms"][ns["population"]]
-        terms = timing_terms(ns["graph"], {key: np.asarray(value)[kept] for key, value in ns["sims"]["samples"].items()}, paths)
-        scale = np.abs(effects).sum(axis=1, keepdims=True)
-        assert np.allclose(terms["P"] * terms["F0"] / terms["det"][:, None] / scale, effects / scale, atol=1e-9)
-        silenced = present_all & (effects == 0)
-        rel = np.column_stack([relative_timing(terms, j) for j in range(len(paths))])
-        rows_timing = [shown_timing(rel[:, j], present_all[:, j], silenced[:, j], terms["unstable"][:, j]) for j in columns]
-        if ns["omitted"]:
-            rows_timing.append(shown_timing(relative_timing(terms, ns["omitted"]), present_all[:, ns["omitted"]].any(axis=1)))
-        all_timing = relative_timing(terms)
-        rows_timing.append(shown_timing(all_timing, np.ones(len(effects), bool)))
-        timing = [value for value, _ in rows_timing]
-        notes = [f"{percent(left)}% excluded" if left else "" for _, left in rows_timing]
-        live = present_all & ~silenced
-        stable = live & ~terms["unstable"]
-        total = present_all.sum()
-        tally = {"silenced": silenced, "unstable off-path": live & terms["unstable"], "negative": stable & (rel < 0),
-                 "above 1": stable & (rel > 1)}
-        print(f"  timing, {total} present pathway-draws: " + ", ".join(f"{key} {mask.sum()} ({mask.sum() / total:.1%})" for key, mask in tally.items())
-              + f"; neutral off-path, kept: {(live & terms['neutral']).sum()}; All pathways outside 0 to 1: "
-              f"{np.mean(~(np.isfinite(all_timing) & (all_timing >= 0) & (all_timing <= 1))):.1%} of draws")
         remaining = (None, len(ns["omitted"])) if ns["omitted"] else None
-        ns["plot_cases"](ns["shown"], shown + [weight], counts, titles, ns["varying"], remaining, timing, notes)
+        ns["plot_cases"](ns["shown"], shown + [weight], counts, titles, ns["varying"], remaining)
         print(f"  Presence (%) column: {'kept' if show_presence else 'dropped'}")
         if name == "demo-all":
             assert {"Positive", "Negative", "Zero", "Ambiguous"} <= set(kinds), kinds
@@ -364,10 +316,9 @@ for name in names:
         for bit, group in enumerate(ns["sims"]["interactions"]):
             print(f"  {' and '.join(f'{u}→{v}' for u, v in group)}: inclusion {ns['G'].edges[group[0]].get('inclusion')}, "
                   f"present in {np.mean(codes >> bit & 1):.1%} of stable draws")
-        print("  | Row | Class | Negative (%) | Positive (%) | Presence (%) | Median w_p | Median timing | Timing excluded |")
-        for row, kind, cell, value, (times, note) in zip(rows, kinds + [""] * len(rows), counts, shown + [weight], zip(timing, notes)):
-            print(f"  | {row} | {kind} | {' | '.join(cell)} | {np.median(value):.3f} | "
-                  f"{np.median(times) if len(times) else float('nan'):.3f} | {note} |")
+        print("  | Row | Class | Negative (%) | Positive (%) | Presence (%) | Median w_p |")
+        for row, kind, cell, value in zip(rows, kinds + [""] * len(rows), counts, shown + [weight]):
+            print(f"  | {row} | {kind} | {' | '.join(cell)} | {np.median(value):.3f} |")
         print(f"  All pathways: {category}; dominant {dominant:.4f}; {100 * np.mean(weight > 0):.2f}% > 0, {100 * np.mean(weight < 0):.2f}% < 0, "
               f"{100 * np.mean(weight == 0):.2f}% exactly 0, median {np.median(weight):.3f}")
         path = path.with_name(path.stem + "-cases.png")

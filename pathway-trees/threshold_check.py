@@ -5,7 +5,7 @@ Run from this folder with the PR-branch environment (plain qmm, no edge priors):
 
 Models: every executable model in qmm-validation's qpress-reference.json and paper-fixtures.json
 (each matrix once, dashed-edge fixtures and maintainer-excluded drawings left out), the bundled
-snowshoe_io and mesocosm models, and the CCZ thesis model (input -> output pairs only).
+snowshoe_io model (bundled mesocosm is qpress lake_a), and the CCZ thesis model (input -> output pairs only).
 For each source, one simulation of a positive press (1,000 stable draws, uniform strengths,
 seed 1) is shared by every target. Pairs with more than 300 simple paths are skipped and counted.
 Writes threshold-pairs.csv, one row per source -> target pair, and prints the summary.
@@ -51,7 +51,6 @@ def models():
                 if new(model["matrix"]):
                     yield f"{group}/{name}", list_to_digraph(model["matrix"], model.get("labels"))
     yield "bundled/snowshoe_io", load_digraph("snowshoe_io")
-    yield "bundled/mesocosm", load_digraph("mesocosm")
     yield "thesis/ccz", import_digraph(CCZ)
 
 

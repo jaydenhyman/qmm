@@ -16,16 +16,20 @@ sign (grey when always zero), and each row is labelled with its percent of draws
 negative and zero; files end in -signed. The tree on the left is
 the notebook's code unchanged. --two-panel draws the notebook's Sign and Contribution panels.
 
---cases has four columns. Effect: box plot of each pathway's signed share s_p = e_p / sum_q |e_q|
-over the stable draws where it is present. Sign: the pathway's class from qmm's weighted_paths in
-every alternative model that holds it: Positive or Negative when the weight is +1 or -1, Zero when
-the complementary subsystem has no feedback (path_metrics absolute feedback 0), Ambiguous otherwise
-or when models disagree. Presence: percent of pooled stable draws whose sampled structure holds
-every link of the pathway. Branches are dashed from their first uncertain link on. The Net row is
-the box plot of w = sum_p s_p over all draws, on the same axis; its Sign is Positive or Negative
-when every non-Zero pathway has that class, Zero when all are Zero, else Ambiguous, followed by the
-percent of draws with w > 0 and w < 0 (and exactly 0, if any). TOLERANCE > 0 instead counts
-|w| < TOLERANCE as neutral (threshold_check.py found no case for a band, so it is 0).
+--cases has four columns. Relative effect: box plot of each pathway's signed share
+s_p = e_p / sum_q |e_q| over the stable draws where it is present. Sign: the pathway's class from
+qmm's weighted_paths in every alternative model that holds it: Positive or Negative when the weight
+is +1 or -1, Ambiguous otherwise or when models disagree; blank when the complementary subsystem has
+no feedback (path_metrics absolute feedback 0), so the pathway transmits nothing. Presence: percent
+of pooled stable draws whose sampled structure holds every link of the pathway. Branches are dashed
+from their first uncertain link on. Remaining sums the omitted pathways; its Sign is Positive or
+Negative only when every non-silenced one has that class. Relative response is the box plot of
+w = sum_p s_p over all draws, on the same axis, labelled with the sign-determinacy category of the
+CCZ paper (Increase, Likely increase, Indeterminate, Likely decrease, Decrease: qmm's
+table_of_predictions with its default cutoffs 0.8 and 0.95, applied to the proportion of draws with
+the more frequent sign, as qmm's numerical_simulations does), then the percent of draws with w > 0
+and w < 0 (and exactly 0, if any). TOLERANCE > 0 instead counts |w| < TOLERANCE as neutral in the
+percentages (threshold_check.py found no case for a band, so it is 0).
 Files end in -cases. demo-all is a small model built to show every case (demo-all-cases.json, beside
 this script). Its dashed links set inclusion probabilities, which only qmm's edge-priors branch
 honours, so run it with such a qmm first on PYTHONPATH; the script stops if qmm would ignore them.
@@ -43,7 +47,10 @@ NOTEBOOK = Path.home() / "Documents/Code/qmm-plotting/qmm-plotting.ipynb"
 OUT = Path(__file__).parent / "figures"
 CCZ = Path.home() / "Documents/Code/phd/docs/models/ccz.json"
 DEMO = Path(__file__).parent / "demo-all-cases.json"
-TOLERANCE = 0  # |w| below this is neutral in the --cases Net label; 0 gives the plain sign split
+TOLERANCE = 0  # |w| below this is neutral in the --cases response percentages; 0 gives the plain sign split
+# Category names from the legend of the CCZ paper's supplementary notebook, keyed by qmm's prediction symbols.
+CATEGORIES = {"+": "Increase", "(+)": "Likely increase", "?": "Indeterminate", "(−)": "Likely decrease",
+              "−": "Decrease", "0": "No change"}
 MODELS = {
     "snowshoe-io-Inp1-Out1": ('load_digraph("snowshoe_io")', "Inp1", "Out1"),
     "mesocosm-P-C1": ('load_digraph("mesocosm")', "P", "C1"),
@@ -117,23 +124,25 @@ CASES_PANEL = """    from matplotlib.transforms import blended_transform_factory
     panel.set(xlim=(-1, 1), ylim=tree.get_ylim(), yticks=[], xticks=[-1, -0.5, 0, 0.5, 1])
     panel.spines[["top", "right", "left"]].set_visible(False)
     columns = blended_transform_factory(fig.transFigure, panel.transData)
-    for row, text, share in zip(y, kinds[:-1] + [net_label], presence):
+    for row, text, share in zip(y, signs, presence):
         panel.text(sign_left / fig_width, row, text, va="center", transform=columns)
         panel.text((presence_left + width(presence + ["Presence"])) / fig_width, row, share, ha="right", va="center",
                    transform=columns)
     heading = (0.68 + height) / (height + 1.0)
     fig.text(0, heading, "Pathway", va="bottom")
-    fig.text((panel_left + axis_width) / fig_width, heading, "Effect", ha="center", va="bottom")
+    fig.text((panel_left + axis_width) / fig_width, heading, "Relative effect", ha="center", va="bottom")
     fig.text(sign_left / fig_width, heading, "Sign", va="bottom")
     fig.text(presence_left / fig_width, heading, "Presence", va="bottom")
-    entries = [("Note", r"Effect: $e_p\\,/\\,\\Sigma_q|e_q|$ in draws holding the pathway"),
+    entries = [("Note", r"Relative effect: $e_p\\,/\\,\\Sigma_q|e_q|$ in draws holding the pathway"),
                ("Note", "Sign: from the model structure"),
                ("Note", "    Positive, Negative: same sign for all strengths"),
                ("Note", "    Ambiguous: sign depends on strengths"),
-               ("Note", "    Zero: no feedback off the path, no effect"),
                ("Note", "Presence: percent of stable draws holding the pathway"),
-               ("Note", "Net: sum of the effects in each draw"),
-               ("Note", net_note)]
+               ("Note", "Relative response: sum of the relative effects in each draw"),
+               ("Note", "    Increase, Decrease: one sign in at least 95% of draws"),
+               ("Note", "    Likely increase, Likely decrease: 80% to 95%"),
+               ("Note", "    Indeterminate: below 80%"),
+               ("Note", note)]
     if any(len(route) > 1 for route in routes):
         entries += [(">", "Positive link"), ("o", "Negative link")]
     if any(link in varying for route in routes for link in zip(route, route[1:])):
@@ -216,15 +225,15 @@ if mode == "cases":
                      '        elif kind in ("+", "_", "*"):')
     tree = plotting[plotting.index("def plot_pathways("):plotting.index("    summary_signs = ")]
     tree = patch(tree, "def plot_pathways(table, shares, total, certain, total_certain, varying, remaining=None):",
-                 "def plot_cases(table, values, kinds, presence, net_label, net_note, varying):\n    remaining = None")
-    tree = patch(tree, '    summaries = ["Cumulative effect"]\n', '    summaries = ["Net"]\n')
+                 "def plot_cases(table, values, signs, presence, note, varying, remaining=None):")
+    tree = patch(tree, '    summaries = ["Cumulative effect"]\n', '    summaries = ["Relative response"]\n')
     tree = patch(tree, "    sign_left = route_width + 0.25\n    contribution_left = sign_left + axis_width + 0.5\n"
                  "    fig_width = contribution_left + axis_width\n",
                  "    width = lambda texts: max(TextPath((0, 0), text, size=10).get_extents().width / 72 for text in texts if text)\n"
                  "    panel_left = route_width + 0.25\n"
                  "    sign_left = panel_left + 2 * axis_width + 0.3\n"
-                 "    presence_left = sign_left + width(kinds[:-1] + [\"Sign\"]) + 0.3\n"
-                 "    fig_width = max(presence_left + width(presence + [\"Presence\"]), sign_left + width([net_label])) + 0.1\n")
+                 "    presence_left = sign_left + width(signs[:-1] + [\"Sign\"]) + 0.3\n"
+                 "    fig_width = max(presence_left + width(presence + [\"Presence\"]), sign_left + width(signs[-1:])) + 0.1\n")
     tree = patch(tree, "    bars = fig.add_axes([sign_left / fig_width, bottom, axis_width / fig_width, tall])\n"
                  "    contribution = fig.add_axes([contribution_left / fig_width, bottom, axis_width / fig_width, tall])\n",
                  "    panel = fig.add_axes([panel_left / fig_width, bottom, 2 * axis_width / fig_width, tall])\n")
@@ -262,44 +271,53 @@ for name in names:
     print(f"{name}: {source} -> {target}, {len(ns['table'])} paths")
     path = OUT / f"pathway-tree-{name}.png"
     if mode == "cases":
+        from qmm import table_of_predictions
         rows, values, present = signed_rows(ns, source, target)
-        assert not ns["omitted"]  # ponytail: --cases has no Remaining row; add one before using it on a model with more paths
         weight, values, present = values[-1], values[:-1], present[:-1]
-        kinds = sign_classes(ns["G"], source, target, ns["shown"]["Path"])
-        drawn = [("Zero" if not v[h].any() else "Positive" if (v[h] > 0).all() else "Negative" if (v[h] < 0).all()
-                  else "Ambiguous") for v, h in zip(values, present)]
-        assert drawn == kinds, (drawn, kinds)  # the draws agree with the structure
-        signed = {kind for kind in kinds if kind != "Zero"}
-        kinds.append("Zero" if not signed else signed.pop() if signed <= {"Positive"} or signed <= {"Negative"} else "Ambiguous")
+        paths, columns, omitted = ns["paths"], ns["columns"], ns["omitted"]
+        assert [tuple(paths[j]) for j in columns] == [tuple(path) for path in ns["shown"]["Path"]]
+        classes = sign_classes(ns["G"], source, target, paths)
+        kinds = [classes[j] for j in columns]
+        for kind, value, here in zip(kinds, values, present):
+            drawn = ("Zero" if not value[here].any() else "Positive" if (value[here] > 0).all()
+                     else "Negative" if (value[here] < 0).all() else "Ambiguous")
+            assert kind in (drawn, "Ambiguous"), (kind, drawn)  # the draws agree with every determined class
+        if omitted:
+            signed = {classes[j] for j in omitted} - {"Zero"}
+            kinds.append("Zero" if not signed else signed.pop() if signed in ({"Positive"}, {"Negative"}) else "Ambiguous")
         shown = [value[here] for value, here in zip(values, present)]
         presence = [f"{here.mean():.0%}" for here in present] + [""]
-        assert np.allclose([here.mean() for here in present], ns["shown"]["Present"])
+        assert np.allclose([here.mean() for here in present[:len(columns)]], ns["shown"]["Present"])
         if TOLERANCE:
             parts = [(np.mean(weight >= TOLERANCE), "positive"), (np.mean(weight <= -TOLERANCE), "negative"),
                      (np.mean(np.abs(weight) < TOLERANCE), "neutral")]
-            net_note = f"Net percentages: draws above, below and within ±{TOLERANCE}"
+            note = f"    Percentages: draws above, below and within ±{TOLERANCE}"
         else:
             parts = [(np.mean(weight > 0), "positive"), (np.mean(weight < 0), "negative"), (np.mean(weight == 0), "zero")]
-            net_note = "Net percentages: draws with each sign"
+            note = "    Percentages: draws with each sign"
         percents = np.floor([100 * share for share, _ in parts]).astype(int)
         for i in np.argsort([int(100 * share) - 100 * share for share, _ in parts])[:100 - percents.sum()]:
             percents[i] += 1  # largest remainders, so the labels add up to 100
         assert percents.sum() == 100
-        net = ", ".join(f"{p}% {label}" for p, (share, label) in zip(percents, parts) if share or label != parts[2][1])
-        net_label = f"{kinds[-1]}: {net}"
-        ns["plot_cases"](ns["shown"], shown + [weight], kinds, presence, net_label, net_note, ns["varying"])
+        split = ", ".join(f"{p}% {label}" for p, (share, label) in zip(percents, parts) if share or label != parts[2][1])
+        positive, negative = np.mean(weight > 0), np.mean(weight < 0)
+        dominant = -negative if negative > positive else positive  # as qmm's numerical_simulations(mode="dominant")
+        category = CATEGORIES[table_of_predictions(np.array([[dominant]])).iat[0, 0]]
+        signs = ["" if kind == "Zero" else kind for kind in kinds] + [f"{category}: {split}"]
+        remaining = (None, len(omitted)) if omitted else None
+        ns["plot_cases"](ns["shown"], shown + [weight], signs, presence, note, ns["varying"], remaining)
         if name == "demo-all":
-            assert {"Positive", "Negative", "Zero", "Ambiguous"} <= set(kinds[:-1]), kinds
+            assert {"Positive", "Negative", "Zero", "Ambiguous"} <= set(kinds), kinds
             assert any(0 < here.mean() < 1 for here in present) and (weight > 0).any() and (weight < 0).any()
         codes = np.array(ns["sims"]["structures"])[ns["population"]]
         for bit, group in enumerate(ns["sims"]["interactions"]):
             print(f"  {' and '.join(f'{u}→{v}' for u, v in group)}: inclusion {ns['G'].edges[group[0]].get('inclusion')}, "
                   f"present in {np.mean(codes >> bit & 1):.1%} of stable draws")
         print("  | Row | Sign | Presence | Median share | % positive | % negative |")
-        for row, value, kind, here in zip(rows, shown, kinds, present):
+        for row, value, kind, here in zip(rows, shown, signs, present):
             print(f"  | {row} | {kind} | {100 * here.mean():.1f}% | {np.median(value):.3f} | "
                   f"{100 * np.mean(value > 0):.1f} | {100 * np.mean(value < 0):.1f} |")
-        print(f"  Net: {net_label}; {100 * np.mean(weight > 0):.2f}% > 0, {100 * np.mean(weight < 0):.2f}% < 0, "
+        print(f"  Relative response: {signs[-1]}; dominant {dominant:.4f}; {100 * np.mean(weight > 0):.2f}% > 0, {100 * np.mean(weight < 0):.2f}% < 0, "
               f"{100 * np.mean(weight == 0):.2f}% exactly 0, median {np.median(weight):.3f}")
         path = path.with_name(path.stem + "-cases.png")
     elif mode == "signed":

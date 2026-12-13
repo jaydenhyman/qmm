@@ -535,12 +535,12 @@ def pathway_effects(
         draws: Return one row per draw and path instead of the summary table.
 
     Returns:
-        pd.DataFrame: The summary table by default. A path's contribution in a draw is
-        $c_p = P_p F_{\\bar p} / \\sum_q |P_q F_{\\bar q}|$, where $P_p$ is the product of the
-        link strengths along path $p$ and $F_{\\bar p} = \\det(-A_{\\bar p})$ is the feedback of
-        the state nodes off the path, so $c_p$ lies in [-1, 1] and carries the path's sign. The
-        contributions of a draw sum to its net over summed absolute effects, also in [-1, 1],
-        and Effect is the path's term of $(-A)^{-1}_{ij}$. A draw in which every path has zero
+        pd.DataFrame: The summary table by default. A path's effect in a draw is its additive
+        part of the press response, the product of the link strengths along the path times the
+        feedback of the state nodes off the path, over the feedback of the whole system. Its
+        contribution is that effect divided by the summed absolute effects of every path, so it
+        lies between -1 and 1 and carries the path's sign, and the contributions of a draw sum
+        to its net effect over the summed absolute effects. A draw in which every path has zero
         effect has no contributions. The table gives pathway length, sign, share of draws
         containing every link of the path, sign frequencies, the mean, standard deviation and
         5th, 25th, 50th, 75th and 95th percentiles of the contribution over draws with

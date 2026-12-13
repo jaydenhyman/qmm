@@ -1,4 +1,12 @@
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("qmm-core")
+except PackageNotFoundError:  # source checkout that has not been installed
+    __version__ = "0.0.0+unknown"
+
 from .core.structure import (
+    define_input_output,
     import_digraph,
     nodes_table,
     edges_table,
@@ -45,6 +53,7 @@ from .core.helper import (
     get_negative,
     get_weight,
     sign_determinacy,
+    get_dashed_alternatives,
 )
 
 from .extensions.senstability import (
@@ -72,10 +81,10 @@ from .extensions.paths import (
     system_paths,
     weighted_paths,
     path_metrics,
+    pathway_effects,
 )
 
 from .extensions.effects import (
-    define_input_output,
     cumulative_effects,
     direct_effects,
     net_effects,
@@ -95,7 +104,7 @@ from .extensions.indicators import (
 
 from .extensions.validation import (
     marginal_likelihood,
-    model_validation,
+    compare_model_alternatives,
     posterior_predictions,
     diagnose_observations,
     bayes_factors,
@@ -110,16 +119,15 @@ def configure_pandas_display(max_columns=None, max_rows=None, max_colwidth=None,
     pd.set_option('display.width', display_width)
     pd.set_option('display.html.use_mathjax', True)
 
-configure_pandas_display()
 
 __all__ = [
-    # structure.py
+    "__version__",
+    "define_input_output",
     "import_digraph",
     "nodes_table",
     "edges_table",
     "create_matrix",
     "create_equations",
-    # stability.py
     "sign_stability",
     "system_feedback",
     "net_feedback",
@@ -133,17 +141,14 @@ __all__ = [
     "determinants_metrics",
     "conditional_stability",
     "simulation_stability",
-    # press.py
     "adjoint_matrix",
     "absolute_feedback_matrix",
     "weighted_predictions_matrix",
     "sign_determinacy_matrix",
     "numerical_simulations",
-    # prediction.py
     "qualitative_predictions",
     "table_of_predictions",
     "compare_predictions",
-    # helper.py
     "list_to_digraph",
     "load_digraph",
     "digraph_to_list",
@@ -152,19 +157,17 @@ __all__ = [
     "get_negative",
     "get_weight",
     "sign_determinacy",
-    # senstability.py
+    "get_dashed_alternatives",
     "structural_sensitivity",
     "net_structural_sensitivity",
     "absolute_structural_sensitivity",
     "weighted_structural_sensitivity",
-    # life.py
     "birth_matrix",
     "death_matrix",
     "life_expectancy_change",
     "net_life_expectancy_change",
     "absolute_life_expectancy_change",
     "weighted_predictions_life_expectancy",
-    # paths.py
     "get_paths",
     "paths_table",
     "get_cycles",
@@ -173,8 +176,7 @@ __all__ = [
     "system_paths",
     "weighted_paths",
     "path_metrics",
-    # effects.py
-    "define_input_output",
+    "pathway_effects",
     "cumulative_effects",
     "direct_effects",
     "net_effects",
@@ -186,11 +188,9 @@ __all__ = [
     "simulations_table",
     "table_of_direct_effects",
     "table_of_effects",
-    # indicators.py
     "mutual_information",
-    # validation.py
     "marginal_likelihood",
-    "model_validation",
+    "compare_model_alternatives",
     "posterior_predictions",
     "diagnose_observations",
     "bayes_factors",

@@ -25,6 +25,7 @@ from .paths import (
     system_paths,
     weighted_paths,
     path_metrics,
+    pathway_effects,
 )
 
 from .effects import (
@@ -48,7 +49,7 @@ from .indicators import (
 
 from .validation import (
     marginal_likelihood,
-    model_validation,
+    compare_model_alternatives,
     posterior_predictions,
     diagnose_observations,
     bayes_factors,
@@ -76,6 +77,7 @@ __all__ = [
     "system_paths",
     "weighted_paths",
     "path_metrics",
+    "pathway_effects",
     # effects.py
     "define_input_output",
     "cumulative_effects",
@@ -93,7 +95,7 @@ __all__ = [
     "mutual_information",
     # validation.py
     "marginal_likelihood",
-    "model_validation",
+    "compare_model_alternatives",
     "posterior_predictions",
     "diagnose_observations",
     "bayes_factors",

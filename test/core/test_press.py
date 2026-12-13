@@ -12,11 +12,59 @@ from qmm.core.press import (
     sign_determinacy_matrix,
     numerical_simulations,
 )
+from qmm.core.helper import list_to_digraph, get_positive, get_negative
+
+
+def test_numerical_simulations_rejects_nonfinite_inverse_draws(monkeypatch):
+    graph = list_to_digraph([[-1]])
+    monkeypatch.setattr('qmm.core.press._random_sampler',
+                        lambda dist, size, rng: np.full(size, 1e-320))
+    with pytest.raises(RuntimeError, match='Maximum iterations reached'):
+        numerical_simulations(graph, n_sim=1)
 
 
 # =============================================================================
 # adjoint_matrix()
 # =============================================================================
+
+def test_absolute_feedback_matrix_beyond_63_states():
+    graph = list_to_digraph(-np.eye(65, dtype=int))
+    assert absolute_feedback_matrix(graph, perturb="65") == sp.eye(65)[:, 64]
+
+
+def test_press_functions_follow_graph_edits():
+    graph = list_to_digraph([[-1, 0], [1, -1]], ids=["A", "B"])
+    for function in (adjoint_matrix, absolute_feedback_matrix,
+                     weighted_predictions_matrix, sign_determinacy_matrix):
+        expected = function(graph).copy()
+        function(graph)[0, 0] = 999
+        assert function(graph) == expected
+    assert adjoint_matrix(graph, form="signed")[1, 0] == 1
+    graph["A"]["B"]["sign"] = -1
+    assert adjoint_matrix(graph, form="signed")[1, 0] == -1
+    assert weighted_predictions_matrix(graph)[1, 0] == -1
+
+
+@pytest.mark.parametrize("n_sim", [True, -1, 1.5])
+def test_numerical_simulations_rejects_invalid_counts(snowshoe, n_sim):
+    with pytest.raises(ValueError, match="nonnegative integer"):
+        numerical_simulations(snowshoe, n_sim=n_sim)
+
+
+def test_numerical_simulations_does_not_reuse_mutable_results():
+    graph = list_to_digraph([[-1, 0], [1, -1]], ids=["A", "B"])
+    numerical_simulations(graph, n_sim=2)[0, 0] = 999
+    assert numerical_simulations(graph, n_sim=2)[0, 0] == 1.0
+    graph["A"]["B"]["sign"] = -1
+    assert numerical_simulations(graph, n_sim=2)[1, 0] == -1.0
+
+def test_numerical_simulations_accepts_stable_diagonals_at_different_rates(monkeypatch):
+    monkeypatch.setattr("qmm.core.press._random_sampler", lambda *args: np.array([1, 1e-16]))
+    graph = list_to_digraph(-np.eye(2, dtype=int))
+    result = numerical_simulations(graph, n_sim=1)
+    expected = sp.Matrix([[1.0, sp.nan], [sp.nan, 1.0]])
+    assert result == expected
+
 
 def test_adjoint_matrix_form_signed_snowshoe(snowshoe):
     result = adjoint_matrix(snowshoe, form='signed')
@@ -188,7 +236,7 @@ def test_absolute_feedback_matrix_perturb_P_mesocosm(mesocosm):
 # weighted_predictions_matrix()
 # =============================================================================
 
-def test_weighted_predictions_matrix_as_nan_false_abs_true_snowshoe(snowshoe):
+def test_weighted_predictions_matrix_as_nan_false_as_abs_snowshoe(snowshoe):
     result = weighted_predictions_matrix(snowshoe, as_nan=False, as_abs=True)
     expected = sp.Matrix([
         [1, 1, 1],
@@ -197,7 +245,7 @@ def test_weighted_predictions_matrix_as_nan_false_abs_true_snowshoe(snowshoe):
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_true_abs_true_snowshoe(snowshoe):
+def test_weighted_predictions_matrix_as_abs_snowshoe(snowshoe):
     result = weighted_predictions_matrix(snowshoe, as_nan=True, as_abs=True)
     expected = sp.Matrix([
         [1, 1, 1],
@@ -206,16 +254,7 @@ def test_weighted_predictions_matrix_as_nan_true_abs_true_snowshoe(snowshoe):
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_false_abs_true_repeat_snowshoe(snowshoe):
-    result = weighted_predictions_matrix(snowshoe, as_nan=False, as_abs=True)
-    expected = sp.Matrix([
-        [1, 1, 1],
-        [1, 1, 1],
-        [1, 1, 1]])
-    assert result == expected
-
-
-def test_weighted_predictions_matrix_as_nan_true_signed_snowshoe(snowshoe):
+def test_weighted_predictions_matrix_default_snowshoe(snowshoe):
     result = weighted_predictions_matrix(snowshoe, as_nan=True, as_abs=False)
     expected = sp.Matrix([
         [1, -1,  1],
@@ -231,7 +270,7 @@ def test_weighted_predictions_matrix_perturb_R_snowshoe(snowshoe):
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_false_abs_true_chain(chain):
+def test_weighted_predictions_matrix_as_nan_false_as_abs_chain(chain):
     result = weighted_predictions_matrix(chain, as_nan=False, as_abs=True)
     expected = sp.Matrix([
         [1, 1, 1, 1, 1],
@@ -242,7 +281,7 @@ def test_weighted_predictions_matrix_as_nan_false_abs_true_chain(chain):
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_true_signed_chain(chain):
+def test_weighted_predictions_matrix_default_chain(chain):
     result = weighted_predictions_matrix(chain, as_nan=True, as_abs=False)
     expected = sp.Matrix([
         [1, -1,  1, -1,  1],
@@ -260,7 +299,7 @@ def test_weighted_predictions_matrix_perturb_3_chain(chain):
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_false_abs_true_mesocosm(mesocosm):
+def test_weighted_predictions_matrix_as_nan_false_as_abs_mesocosm(mesocosm):
     result = weighted_predictions_matrix(mesocosm, as_nan=False, as_abs=True)
     expected = sp.Matrix([
         [                1, sp.Rational(1, 7),  sp.Rational(1, 9),                  1,                 0,                 1,  sp.Rational(1, 5),                 0],
@@ -274,7 +313,7 @@ def test_weighted_predictions_matrix_as_nan_false_abs_true_mesocosm(mesocosm):
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_true_signed_mesocosm(mesocosm):
+def test_weighted_predictions_matrix_default_mesocosm(mesocosm):
     result = weighted_predictions_matrix(mesocosm, as_nan=True, as_abs=False)
     expected = np.array([
         [  1.0, -0.14,  0.11,  -1.0,   0.0,   1.0, -0.20,   0.0],
@@ -295,7 +334,7 @@ def test_weighted_predictions_matrix_perturb_P_mesocosm(mesocosm):
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_true_missing_paths_snowshoe_io_na(snowshoe_io_na):
+def test_weighted_predictions_matrix_no_effect_snowshoe_io_na(snowshoe_io_na):
     result = weighted_predictions_matrix(snowshoe_io_na, as_nan=True, as_abs=False)
     expected = sp.Matrix([
         [     1,     -1,      1, 1],
@@ -305,7 +344,7 @@ def test_weighted_predictions_matrix_as_nan_true_missing_paths_snowshoe_io_na(sn
     assert result == expected
 
 
-def test_weighted_predictions_matrix_fill_missing_paths_snowshoe_io_na(snowshoe_io_na):
+def test_weighted_predictions_matrix_as_nan_false_no_effect_snowshoe_io_na(snowshoe_io_na):
     result = weighted_predictions_matrix(snowshoe_io_na, as_nan=False, as_abs=False)
     expected = sp.Matrix([
         [1, -1,  1, 1],
@@ -315,7 +354,7 @@ def test_weighted_predictions_matrix_fill_missing_paths_snowshoe_io_na(snowshoe_
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_true_as_abs_false_snowshoe_na(snowshoe_na):
+def test_weighted_predictions_matrix_default_snowshoe_na(snowshoe_na):
     result = weighted_predictions_matrix(snowshoe_na, as_nan=True, as_abs=False)
     expected = sp.Matrix([
         [     1,     -1,  0],
@@ -324,7 +363,7 @@ def test_weighted_predictions_matrix_as_nan_true_as_abs_false_snowshoe_na(snowsh
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_true_as_abs_true_snowshoe_na(snowshoe_na):
+def test_weighted_predictions_matrix_as_abs_snowshoe_na(snowshoe_na):
     result = weighted_predictions_matrix(snowshoe_na, as_nan=True, as_abs=True)
     expected = sp.Matrix([
         [     1,      1, 0],
@@ -333,7 +372,7 @@ def test_weighted_predictions_matrix_as_nan_true_as_abs_true_snowshoe_na(snowsho
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_false_as_abs_false_snowshoe_na(snowshoe_na):
+def test_weighted_predictions_matrix_as_nan_false_snowshoe_na(snowshoe_na):
     result = weighted_predictions_matrix(snowshoe_na, as_nan=False, as_abs=False)
     expected = sp.Matrix([
         [1, -1,  0],
@@ -342,12 +381,36 @@ def test_weighted_predictions_matrix_as_nan_false_as_abs_false_snowshoe_na(snows
     assert result == expected
 
 
-def test_weighted_predictions_matrix_as_nan_false_as_abs_true_snowshoe_na(snowshoe_na):
+def test_weighted_predictions_matrix_as_nan_false_as_abs_snowshoe_na(snowshoe_na):
     result = weighted_predictions_matrix(snowshoe_na, as_nan=False, as_abs=True)
     expected = sp.Matrix([
         [1, 1, 0],
         [1, 1, 1],
         [1, 1, 1]])
+    assert result == expected
+
+
+def test_weighted_predictions_matrix_counts_adjoint_monomials_omnivory(omnivory):
+    adjoint = adjoint_matrix(omnivory)
+    net = adjoint_matrix(omnivory, form='signed')
+    absolute = absolute_feedback_matrix(omnivory)
+    terms = [[adjoint[i, j].as_ordered_terms() if adjoint[i, j] else [] for j in range(3)] for i in range(3)]
+    positive = sp.Matrix(3, 3, lambda i, j: sum(bool(term.as_coeff_Mul()[0] > 0) for term in terms[i][j]))
+    result = (get_positive(net, absolute), get_negative(net, absolute), absolute, weighted_predictions_matrix(omnivory))
+    expected = (positive, sp.Matrix(3, 3, lambda i, j: len(terms[i][j])) - positive,
+                sp.Matrix(3, 3, lambda i, j: len(terms[i][j])),
+                sp.Matrix(3, 3, lambda i, j: (2 * positive[i, j] - len(terms[i][j])) / sp.Integer(len(terms[i][j]))))
+    assert result == expected
+
+
+def test_weighted_predictions_matrix_certifies_signs_snowshoe_rp(snowshoe_rp):
+    adjoint = adjoint_matrix(snowshoe_rp)
+    weights = weighted_predictions_matrix(snowshoe_rp)
+    symbols = sorted(adjoint.free_symbols, key=str)
+    strengths = np.random.default_rng(42).uniform(0.01, 1, (200, len(symbols)))
+    result = {(i, j): {int(np.sign(adjoint[i, j].subs(dict(zip(symbols, row))))) for row in strengths}
+              for i in range(3) for j in range(3)}
+    expected = {(i, j): {int(weights[i, j])} if abs(weights[i, j]) == 1 else {-1, 1} for i in range(3) for j in range(3)}
     assert result == expected
 
 
@@ -434,7 +497,7 @@ def test_sign_determinacy_matrix_as_nan_false_snowshoe(snowshoe):
     assert result == expected
 
 
-def test_sign_determinacy_matrix_as_abs_true_chain(chain):
+def test_sign_determinacy_matrix_as_abs_chain(chain):
     result = sign_determinacy_matrix(chain, as_abs=True)
     expected = sp.Matrix([
         [1, 1, 1, 1, 1],
@@ -445,7 +508,7 @@ def test_sign_determinacy_matrix_as_abs_true_chain(chain):
     assert result == expected
 
 
-def test_sign_determinacy_matrix_as_nan_true_as_abs_false_snowshoe_na(snowshoe_na):
+def test_sign_determinacy_matrix_default_snowshoe_na(snowshoe_na):
     result = sign_determinacy_matrix(snowshoe_na, as_nan=True, as_abs=False)
     expected = sp.Matrix([
         [     1,     -1, sp.Rational(1, 2)],
@@ -454,7 +517,7 @@ def test_sign_determinacy_matrix_as_nan_true_as_abs_false_snowshoe_na(snowshoe_n
     assert result == expected
 
 
-def test_sign_determinacy_matrix_as_nan_true_as_abs_true_snowshoe_na(snowshoe_na):
+def test_sign_determinacy_matrix_as_abs_snowshoe_na(snowshoe_na):
     result = sign_determinacy_matrix(snowshoe_na, as_nan=True, as_abs=True)
     expected = sp.Matrix([
         [     1,      1, sp.Rational(1, 2)],
@@ -463,7 +526,7 @@ def test_sign_determinacy_matrix_as_nan_true_as_abs_true_snowshoe_na(snowshoe_na
     assert result == expected
 
 
-def test_sign_determinacy_matrix_as_nan_false_as_abs_false_snowshoe_na(snowshoe_na):
+def test_sign_determinacy_matrix_as_nan_false_snowshoe_na(snowshoe_na):
     result = sign_determinacy_matrix(snowshoe_na, as_nan=False, as_abs=False)
     expected = sp.Matrix([
         [1, -1, sp.Rational(1, 2)],
@@ -472,7 +535,7 @@ def test_sign_determinacy_matrix_as_nan_false_as_abs_false_snowshoe_na(snowshoe_
     assert result == expected
 
 
-def test_sign_determinacy_matrix_as_nan_false_as_abs_true_snowshoe_na(snowshoe_na):
+def test_sign_determinacy_matrix_as_nan_false_as_abs_snowshoe_na(snowshoe_na):
     result = sign_determinacy_matrix(snowshoe_na, as_nan=False, as_abs=True)
     expected = sp.Matrix([
         [1, 1, sp.Rational(1, 2)],
@@ -519,7 +582,6 @@ def test_sign_determinacy_matrix_perturb_P_mesocosm(mesocosm):
 # =============================================================================
 
 def test_numerical_simulations_signed_default_snowshoe(snowshoe):
-    numerical_simulations.cache_clear()
     result = numerical_simulations(snowshoe, n_sim=100, seed=42)
     expected = sp.Matrix([
         [1.0, -1.0,  1.0],
@@ -529,7 +591,6 @@ def test_numerical_simulations_signed_default_snowshoe(snowshoe):
 
 
 def test_numerical_simulations_signed_default_chain(chain):
-    numerical_simulations.cache_clear()
     result = numerical_simulations(chain, n_sim=100, seed=42)
     expected = sp.Matrix([
         [1.0, -1.0,  1.0, -1.0,  1.0],
@@ -554,9 +615,8 @@ def test_numerical_simulations_signed_default_mesocosm(mesocosm):
     assert result == expected
 
 
-def test_numerical_simulations_positive_only_true_snowshoe(snowshoe):
-    numerical_simulations.cache_clear()
-    result = numerical_simulations(snowshoe, n_sim=100, seed=42, positive_only=True)
+def test_numerical_simulations_mode_positive_snowshoe(snowshoe):
+    result = numerical_simulations(snowshoe, n_sim=100, seed=42, mode="positive")
     expected = sp.Matrix([
         [1.0, 0.0, 1.0],
         [1.0, 1.0, 0.0],
@@ -564,17 +624,8 @@ def test_numerical_simulations_positive_only_true_snowshoe(snowshoe):
     assert result == expected
 
 
-def test_numerical_simulations_as_nan_false_snowshoe(snowshoe):
-    result = numerical_simulations(snowshoe, n_sim=100, seed=42, as_nan=False)
-    expected = sp.Matrix([
-        [1.0, -1.0,  1.0],
-        [1.0,  1.0, -1.0],
-        [1.0,  1.0,  1.0]])
-    assert result == expected
-
-
-def test_numerical_simulations_as_abs_true_snowshoe(snowshoe):
-    result = numerical_simulations(snowshoe, n_sim=100, seed=42, as_abs=True)
+def test_numerical_simulations_mode_absolute_snowshoe(snowshoe):
+    result = numerical_simulations(snowshoe, n_sim=100, seed=42, mode="absolute")
     expected = sp.Matrix([
         [1.0, 1.0, 1.0],
         [1.0, 1.0, 1.0],
@@ -583,20 +634,18 @@ def test_numerical_simulations_as_abs_true_snowshoe(snowshoe):
 
 
 @pytest.mark.parametrize("dist", ['uniform', 'weak', 'moderate', 'strong'])
-def test_numerical_simulations_distribution_options_snowshoe_dist(snowshoe, dist):
+def test_numerical_simulations_dist_options(snowshoe, dist):
     result = numerical_simulations(snowshoe, n_sim=100, dist=dist, seed=42)
     expected = (3, 3)
     assert result.shape == expected
 
 
 def test_numerical_simulations_reproducible_seed_snowshoe(snowshoe):
-    numerical_simulations.cache_clear()
     result = numerical_simulations(snowshoe, n_sim=100, seed=42)
-    numerical_simulations.cache_clear()
     expected = numerical_simulations(snowshoe, n_sim=100, seed=42)
     assert result == expected
 
-def test_numerical_simulations_missing_paths_default_nan_snowshoe_io_na(snowshoe_io_na):
+def test_numerical_simulations_no_effect_nan_snowshoe_io_na(snowshoe_io_na):
     result = numerical_simulations(snowshoe_io_na, n_sim=100, seed=42)
     expected = sp.Matrix([
         [   1.0,   -1.0,    1.0, 1.0],
@@ -606,18 +655,8 @@ def test_numerical_simulations_missing_paths_default_nan_snowshoe_io_na(snowshoe
     assert result == expected
 
 
-def test_numerical_simulations_missing_paths_fill_zeros_snowshoe_io_na(snowshoe_io_na):
-    result = numerical_simulations(snowshoe_io_na, n_sim=100, seed=42, as_nan=False)
-    expected = sp.Matrix([
-        [1.0, -1.0,  1.0, 1.0],
-        [1.0,  1.0, -1.0, 1.0],
-        [1.0,  1.0,  1.0, 1.0],
-        [  0,    0,    0, 1.0]])
-    assert result == expected
-
-
-def test_numerical_simulations_missing_paths_as_abs_true_snowshoe_io_na(snowshoe_io_na):
-    result = numerical_simulations(snowshoe_io_na, n_sim=100, seed=42, as_abs=True)
+def test_numerical_simulations_no_effect_mode_absolute_snowshoe_io_na(snowshoe_io_na):
+    result = numerical_simulations(snowshoe_io_na, n_sim=100, seed=42, mode="absolute")
     expected = sp.Matrix([
         [   1.0,    1.0,    1.0, 1.0],
         [   1.0,    1.0,    1.0, 1.0],
@@ -626,8 +665,8 @@ def test_numerical_simulations_missing_paths_as_abs_true_snowshoe_io_na(snowshoe
     assert result == expected
 
 
-def test_numerical_simulations_missing_paths_positive_only_true_snowshoe_io_na(snowshoe_io_na):
-    result = numerical_simulations(snowshoe_io_na, n_sim=100, seed=42, positive_only=True)
+def test_numerical_simulations_no_effect_mode_positive_snowshoe_io_na(snowshoe_io_na):
+    result = numerical_simulations(snowshoe_io_na, n_sim=100, seed=42, mode="positive")
     expected = sp.Matrix([
         [   1.0,    0.0,    1.0, 1.0],
         [   1.0,    1.0,    0.0, 1.0],
@@ -636,9 +675,8 @@ def test_numerical_simulations_missing_paths_positive_only_true_snowshoe_io_na(s
     assert result == expected
 
 
-def test_numerical_simulations_as_nan_true_as_abs_false_snowshoe_na(snowshoe_na):
-    numerical_simulations.cache_clear()
-    result = numerical_simulations(snowshoe_na, n_sim=10000, seed=42, as_nan=True, as_abs=False)
+def test_numerical_simulations_mode_dominant_snowshoe_na(snowshoe_na):
+    result = numerical_simulations(snowshoe_na, n_sim=10000, seed=42, mode="dominant")
     expected = np.array([
         [   1.0,   -1.0, -0.5],
         [np.nan,    1.0, -1.0],
@@ -650,9 +688,8 @@ def test_numerical_simulations_as_nan_true_as_abs_false_snowshoe_na(snowshoe_na)
     assert np.allclose(result_arr[~nan_mask], expected[~nan_mask], atol=0.1)
 
 
-def test_numerical_simulations_as_nan_true_as_abs_true_snowshoe_na(snowshoe_na):
-    numerical_simulations.cache_clear()
-    result = numerical_simulations(snowshoe_na, n_sim=10000, seed=42, as_nan=True, as_abs=True)
+def test_numerical_simulations_mode_absolute_snowshoe_na(snowshoe_na):
+    result = numerical_simulations(snowshoe_na, n_sim=10000, seed=42, mode="absolute")
     expected = np.array([
         [   1.0,    1.0, 0.5],
         [np.nan,    1.0, 1.0],
@@ -664,20 +701,8 @@ def test_numerical_simulations_as_nan_true_as_abs_true_snowshoe_na(snowshoe_na):
     assert np.allclose(result_arr[~nan_mask], expected[~nan_mask], atol=0.1)
 
 
-def test_numerical_simulations_as_nan_false_as_abs_false_snowshoe_na(snowshoe_na):
-    numerical_simulations.cache_clear()
-    result = numerical_simulations(snowshoe_na, n_sim=10000, seed=42, as_nan=False, as_abs=False)
-    expected = np.array([
-        [1.0, -1.0, -0.5],
-        [0.0,  1.0, -1.0],
-        [0.0,  0.0,  1.0]
-    ])
-    assert np.allclose(np.array(result.tolist(), dtype=float), expected, atol=0.1)
-
-
-def test_numerical_simulations_positive_only_true_snowshoe_na(snowshoe_na):
-    numerical_simulations.cache_clear()
-    result = numerical_simulations(snowshoe_na, n_sim=10000, seed=42, positive_only=True)
+def test_numerical_simulations_mode_positive_snowshoe_na(snowshoe_na):
+    result = numerical_simulations(snowshoe_na, n_sim=10000, seed=42, mode="positive")
     expected = np.array([
         [   1.0,    0.0, 0.5],
         [np.nan,    1.0, 0.0],
@@ -689,17 +714,12 @@ def test_numerical_simulations_positive_only_true_snowshoe_na(snowshoe_na):
     assert np.allclose(result_arr[~nan_mask], expected[~nan_mask], atol=0.1)
 
 
-def test_numerical_simulations_positive_only_requires_as_nan_true(snowshoe):
-    with pytest.raises(ValueError, match="positive_only=True requires as_nan=True"):
-        numerical_simulations(snowshoe, n_sim=100, seed=42, positive_only=True, as_nan=False)
+def test_numerical_simulations_rejects_invalid_mode(snowshoe):
+    with pytest.raises(ValueError, match="Invalid mode"):
+        numerical_simulations(snowshoe, n_sim=100, seed=42, mode="signed")
 
 
-def test_numerical_simulations_as_abs_requires_as_nan_true(snowshoe):
-    with pytest.raises(ValueError, match="as_abs=True requires as_nan=True"):
-        numerical_simulations(snowshoe, n_sim=100, seed=42, as_abs=True, as_nan=False)
-
-
-def test_numerical_simulations_linalg_retries_snowshoe(snowshoe):
+def test_numerical_simulations_retries_singular_draws(snowshoe):
     original = np.linalg.inv
     count = [0]
     def mock_inv(x):
@@ -713,7 +733,7 @@ def test_numerical_simulations_linalg_retries_snowshoe(snowshoe):
         assert result.shape == expected
 
 
-def test_numerical_simulations_no_stable_matrices_snowshoe(snowshoe):
+def test_numerical_simulations_n_sim_zero_is_nan(snowshoe):
     result = numerical_simulations(snowshoe, n_sim=0, seed=42)
     assert result.shape == (3, 3)
     for i in range(3):
@@ -721,9 +741,8 @@ def test_numerical_simulations_no_stable_matrices_snowshoe(snowshoe):
             assert result[i, j] is sp.nan
 
 
-def test_numerical_simulations_match_adjoint_mesocosm(mesocosm):
-    numerical_simulations.cache_clear()
-    result = numerical_simulations(mesocosm, n_sim=100, seed=42, match_adjoint=True)
+def test_numerical_simulations_mode_match_adjoint_mesocosm(mesocosm):
+    result = numerical_simulations(mesocosm, n_sim=100, seed=42, mode="match_adjoint")
     expected = sp.Matrix([
         [1.0, 0.73, 0.64, 1.0, 0.5, 1.0, 0.68, 0.5],
         [0.71, 0.88, 0.95, 0.71, 0.87, 0.71, 0.95, 0.87],
@@ -736,40 +755,15 @@ def test_numerical_simulations_match_adjoint_mesocosm(mesocosm):
     assert result == expected
 
 
-def test_numerical_simulations_match_adjoint_as_nan_false_mesocosm(mesocosm):
-    numerical_simulations.cache_clear()
-    result = numerical_simulations(mesocosm, n_sim=100, seed=42, match_adjoint=True, as_nan=False)
-    result_arr = np.array(result.tolist(), dtype=float)
-    assert not np.any(np.isnan(result_arr))
-
-
-def test_numerical_simulations_match_adjoint_does_not_change_default_mesocosm(mesocosm):
-    numerical_simulations.cache_clear()
-    result_default = numerical_simulations(mesocosm, n_sim=100, seed=42)
-    numerical_simulations.cache_clear()
-    result_explicit = numerical_simulations(mesocosm, n_sim=100, seed=42, match_adjoint=False)
-    assert result_default == result_explicit
-
-
-def test_numerical_simulations_match_adjoint_incompatible_with_positive_only(mesocosm):
-    with pytest.raises(ValueError, match="match_adjoint=True is incompatible with positive_only=True"):
-        numerical_simulations(mesocosm, n_sim=100, seed=42, match_adjoint=True, positive_only=True)
-
-
-def test_numerical_simulations_match_adjoint_incompatible_with_as_abs(mesocosm):
-    with pytest.raises(ValueError, match="match_adjoint=True is incompatible with as_abs=True"):
-        numerical_simulations(mesocosm, n_sim=100, seed=42, match_adjoint=True, as_abs=True)
-
-
 # =============================================================================
 # Additional coverage tests
 # =============================================================================
 
-def test_adjoint_matrix_invalid_perturb_node(snowshoe):
+def test_adjoint_matrix_rejects_invalid_perturb_node(snowshoe):
     with pytest.raises(ValueError, match="Perturbation node must be one of"):
         adjoint_matrix(snowshoe, perturb="Invalid")
 
 
-def test_absolute_feedback_matrix_invalid_perturb_node(snowshoe):
+def test_absolute_feedback_matrix_rejects_invalid_perturb_node(snowshoe):
     with pytest.raises(ValueError, match="Perturbation node must be one of"):
         absolute_feedback_matrix(snowshoe, perturb="Invalid")

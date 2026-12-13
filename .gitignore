@@ -1,5 +1,9 @@
 uv.lock
 notebooks/
+/AGENTS.md
+/CONTEXT.md
+/.scratch/
+docs/agents/
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -132,4 +136,3 @@ cython_debug/
 *.sage.py
 celerybeat-schedule
 celerybeat.pid
-

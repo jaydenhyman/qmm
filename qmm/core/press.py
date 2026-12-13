@@ -2,7 +2,6 @@
 
 import numpy as np
 import sympy as sp
-from functools import cache
 from .structure import create_matrix
 from .helper import (
     get_weight,
@@ -15,7 +14,6 @@ from .helper import (
 from typing import Optional, Literal
 import networkx as nx
 
-@cache
 def adjoint_matrix(
     G: nx.DiGraph,
     form: Literal["symbolic", "signed"] = "symbolic",
@@ -75,7 +73,6 @@ def adjoint_matrix(
     return sp.Matrix(adjoint_matrix)
 
 
-@cache
 def absolute_feedback_matrix(G: nx.DiGraph, perturb: Optional[str] = None) -> sp.Matrix:
     """Calculate total number of both positive and negative terms for press perturbation response.
 
@@ -105,27 +102,14 @@ def absolute_feedback_matrix(G: nx.DiGraph, perturb: Optional[str] = None) -> sp
         # [1]])
         ```
     """
-    A = create_matrix(G, form="binary")
-    A_np = np.array(sp.matrix2numpy(A), dtype=float)
+    A = sp.matrix2numpy(create_matrix(G, form="binary"), dtype=int)
     nodes = get_nodes(G, "state")
     if perturb is not None and perturb not in nodes:
         raise ValueError(f"Perturbation node must be one of: {nodes}")
-    n = A_np.shape[0]
     if perturb is not None:
-        perturb_index = nodes.index(perturb)
-        result = np.zeros(n, dtype=int)
-        for j in range(n):
-            minor = np.delete(np.delete(A_np, perturb_index, 0), j, 1)
-            result[j] = int(perm(minor))
-        return sp.Matrix(result)
-    tmat = np.zeros((n, n), dtype=int)
-    for i in range(n):
-        for j in range(n):
-            minor = np.delete(np.delete(A_np, j, 0), i, 1)
-            tmat[i, j] = int(perm(minor))
-    return sp.Matrix(tmat)
+        return sp.Matrix(perm(A, source=nodes.index(perturb)))
+    return sp.Matrix([perm(A, source=j) for j in range(len(nodes))]).T
 
-@cache
 def weighted_predictions_matrix(G: nx.DiGraph, as_nan: bool = True, as_abs: bool = False, perturb: Optional[str] = None) -> sp.Matrix:
     """Calculate ratio of net to total terms for a press perturbation response.
 
@@ -179,7 +163,6 @@ def weighted_predictions_matrix(G: nx.DiGraph, as_nan: bool = True, as_abs: bool
         wmat = get_weight(amat, tmat, sp.Integer(1))
     return sp.Matrix(wmat)
 
-@cache
 def sign_determinacy_matrix(
     G: nx.DiGraph,
     method: Literal["average", "95_bound"] = "average",
@@ -235,30 +218,24 @@ def sign_determinacy_matrix(
     pmat = sign_determinacy(wmat, tmat, method)
     return sp.Matrix(pmat)
 
-@cache
 def numerical_simulations(
     G: nx.DiGraph,
     n_sim: int = 10000,
     dist: Literal["uniform", "weak", "moderate", "strong", "uniform_two_oom"] = "uniform",
     seed: int = 42,
-    as_nan: bool = True,
-    as_abs: bool = False,
-    positive_only: bool = False,
-    match_adjoint: bool = False,
+    mode: Literal["dominant", "absolute", "positive", "match_adjoint"] = "dominant",
 ) -> sp.Matrix:
     """Calculate proportion of positive and negative responses from stable simulations.
 
     Args:
         G: NetworkX DiGraph representing signed digraph model
-        n_sim: Number of simulations
+        n_sim: Nonnegative integer number of simulations
         dist: Distribution for sampling ('uniform', 'weak', 'moderate', 'strong')
         seed: Random seed
-        as_nan: Return NaN for undefined ratios
-        positive_only: Return just the proportion of positive responses instead of sign-dominant proportions.
-        as_abs: Return absolute values
-        match_adjoint: Return proportion of simulations matching the sign of the adjoint.
-            Values are always between 0 and 1. Entries where the adjoint sign is
-            ambiguous (0) return 0.5. Incompatible with positive_only and as_abs.
+        mode: Response summary: 'dominant' (signed proportion of the dominant sign),
+            'absolute' (unsigned proportion of the dominant sign), 'positive'
+            (proportion of positive responses) or 'match_adjoint' (proportion
+            matching the sign of the adjoint; ambiguous adjoint entries return 0.5).
 
     References:
         - Dambacher, J.M., Li, H.W., Rossignol, P.A. (2003). Qualitative predictions in model ecosystems. Ecological Modelling 161, 79–93.
@@ -267,7 +244,7 @@ def numerical_simulations(
         sp.Matrix: Average proportion of positive and negative responses
 
     Raises:
-        ValueError: If invalid parameter combinations are used.
+        ValueError: If mode is invalid.
 
     Examples:
         ```python
@@ -278,33 +255,29 @@ def numerical_simulations(
         # [0.621,   1.0, -1.0],
         # [  1.0, 0.639,  1.0]])
 
-        numerical_simulations(load_digraph("snowshoe_rp"), n_sim=1000, seed=42, as_abs=True)
+        numerical_simulations(load_digraph("snowshoe_rp"), n_sim=1000, seed=42, mode='absolute')
         # Matrix([
         # [  1.0,   1.0, 1.0],
         # [0.621,   1.0, 1.0],
         # [  1.0, 0.639, 1.0]])
 
-        numerical_simulations(load_digraph("snowshoe_rp"), n_sim=1000, seed=42, as_abs=False)
+        numerical_simulations(load_digraph("snowshoe_rp"), n_sim=1000, seed=42, mode='match_adjoint')
         # Matrix([
-        # [  1.0,  -1.0,  1.0],
-        # [0.621,   1.0, -1.0],
-        # [  1.0, 0.639,  1.0]])
+        # [1.0, 1.0, 1.0],
+        # [0.5, 1.0, 1.0],
+        # [1.0, 0.5, 1.0]])
 
-        numerical_simulations(load_digraph("snowshoe_rp"), n_sim=1000, seed=42, positive_only=True)
+        numerical_simulations(load_digraph("snowshoe_rp"), n_sim=1000, seed=42, mode='positive')
         # Matrix([
         # [  1.0,   0.0, 1.0],
         # [0.621,   1.0, 0.0],
         # [  1.0, 0.639, 1.0]])
         ```
     """
-    if positive_only and not as_nan:
-        raise ValueError("Invalid parameter combination: positive_only=True requires as_nan=True")
-    if as_abs and not as_nan:
-        raise ValueError("Invalid parameter combination: as_abs=True requires as_nan=True")
-    if match_adjoint and positive_only:
-        raise ValueError("Invalid parameter combination: match_adjoint=True is incompatible with positive_only=True")
-    if match_adjoint and as_abs:
-        raise ValueError("Invalid parameter combination: match_adjoint=True is incompatible with as_abs=True")
+    if isinstance(n_sim, (bool, np.bool_)) or not isinstance(n_sim, (int, np.integer)) or n_sim < 0:
+        raise ValueError("n_sim must be a nonnegative integer")
+    if mode not in ("dominant", "absolute", "positive", "match_adjoint"):
+        raise ValueError("Invalid mode. Choose 'dominant', 'absolute', 'positive', 'match_adjoint'.")
 
     rng = np.random.RandomState(seed)
     A = create_matrix(G, form="symbolic", matrix_type="A")
@@ -315,7 +288,7 @@ def numerical_simulations(
     positive = np.zeros((n, n), dtype=int)
     negative = np.zeros((n, n), dtype=int)
     total_simulations = 0
-    if match_adjoint:
+    if mode == "match_adjoint":
         adjoint_signs_np = np.array(
             adjoint_matrix(G, form="signed").tolist(), dtype=float
         )
@@ -323,10 +296,12 @@ def numerical_simulations(
     while total_simulations < n_sim and attempts < max_attempts:
         attempts += 1
         values = _random_sampler(dist, len(symbols), rng)
-        sim_A = A_sp(*values)
+        sim_A = np.asarray(A_sp(*values), dtype=float).reshape(n, n)
         if np.all(np.real(np.linalg.eigvals(sim_A)) < 0):
             try:
                 inv_A = np.linalg.inv(-sim_A)
+                if not np.isfinite(inv_A).all():
+                    continue
                 positive += inv_A > 0
                 negative += inv_A < 0
                 total_simulations += 1
@@ -336,9 +311,9 @@ def numerical_simulations(
         raise RuntimeError(f"Maximum iterations reached. Stable proportion: {total_simulations / max_attempts:.4f}")
     if total_simulations == 0:
         smat = np.full((n, n), np.nan)
-    elif positive_only:
+    elif mode == "positive":
         smat = positive / total_simulations
-    elif match_adjoint:
+    elif mode == "match_adjoint":
         matches = np.where(adjoint_signs_np > 0, positive,
                   np.where(adjoint_signs_np < 0, negative, 0))
         smat = np.where(adjoint_signs_np == 0, 0.5,
@@ -350,10 +325,6 @@ def numerical_simulations(
         tmat = absolute_feedback_matrix(G)
         tmat_np = np.array(tmat.tolist(), dtype=bool)
         smat = sp.Matrix([[sp.nan if not tmat_np[i, j] else smat[i, j] for j in range(n)] for i in range(n)])
-        if as_abs:
+        if mode == "absolute":
             smat = sp.Matrix([[sp.Abs(x) if x != sp.nan else sp.nan for x in row] for row in smat.tolist()])
-
-    if not as_nan:
-        fill = sp.Rational(1, 2) if match_adjoint else 0
-        smat = sp.Matrix([[fill if sp.nan == x else x for x in row] for row in smat.tolist()])
     return sp.Matrix(smat)

@@ -4,6 +4,7 @@ import pytest
 import networkx as nx
 
 from qmm.core.helper import list_to_digraph
+from qmm.core.structure import create_matrix
 from qmm.extensions.effects import define_input_output
 
 
@@ -42,6 +43,18 @@ def snowshoe_na():
         [-1, -1, -1],
         [0, -1, -1],
         [0, 0, -1]
+    ]
+    labels = ['1', '2', '3']
+    return list_to_digraph(A, labels)
+
+
+@pytest.fixture
+def omnivory():
+    """Three-node omnivory model."""
+    A = [
+        [-1, -1, -1],
+        [1, 0, -1],
+        [1, 1, 0],
     ]
     labels = ['1', '2', '3']
     return list_to_digraph(A, labels)
@@ -155,7 +168,7 @@ def colour_pass():
 
 @pytest.fixture
 def disconnected_graph():
-    """Disconnected components: a self-regulating A->B (feedback core) plus isolated C."""
+    """Self-limited A->B subnetwork and isolated C."""
     G = nx.DiGraph()
     G.add_edge('A', 'A', sign=-1)
     G.add_edge('A', 'B', sign=1)
@@ -247,6 +260,30 @@ def simple_ab_positive():
 
 
 @pytest.fixture
+def structural_zero_chain():
+    """Chain A->B->C with self-effects on A and B only."""
+    G = nx.DiGraph()
+    G.add_edge('A', 'A', sign=-1)
+    G.add_edge('B', 'B', sign=-1)
+    G.add_edge('A', 'B', sign=1)
+    G.add_edge('B', 'C', sign=1)
+    G.add_edge('C', 'B', sign=-1)
+    return G
+
+
+@pytest.fixture
+def fork():
+    """A->B positive, A->C positive, C->B negative, every node self-limited."""
+    G = nx.DiGraph()
+    for node in 'ABC':
+        G.add_edge(node, node, sign=-1)
+    G.add_edge('A', 'B', sign=1)
+    G.add_edge('A', 'C', sign=1)
+    G.add_edge('C', 'B', sign=-1)
+    return G
+
+
+@pytest.fixture
 def simple_xy_negative():
     """Simple graph with X->Y negative edge."""
     G = nx.DiGraph()
@@ -303,7 +340,7 @@ def feedback_test_graph():
 
 @pytest.fixture
 def nan_feedback_graph():
-    """Graph with disconnected components for NaN feedback test."""
+    """Separate subnetworks for NaN feedback tests."""
     G = nx.DiGraph()
     G.add_node('A', category='state')
     G.add_node('B', category='state')
@@ -367,15 +404,86 @@ def cyclic_inputs_graph():
     return G
 
 
+
+
 @pytest.fixture
-def cyclic_outputs_graph():
-    """Graph with cyclic output nodes for error testing."""
+def dashed_role_change():
+    """Two self-regulated states feeding C; without the dashed C->B link, C becomes an output."""
     G = nx.DiGraph()
-    G.add_node('S', category='state')
-    G.add_edge('S', 'S', sign=-1)
-    G.add_node('O1', category='output')
-    G.add_node('O2', category='output')
-    G.add_edge('O1', 'O2', sign=1)
-    G.add_edge('O2', 'O1', sign=1)
-    G.add_edge('S', 'O1', sign=1)
-    return G
+    G.add_edge('A', 'A', sign=-1)
+    G.add_edge('B', 'B', sign=-1)
+    G.add_edge('A', 'B', sign=1)
+    G.add_edge('B', 'C', sign=1)
+    G.add_edge('C', 'B', sign=-1, dashes=True)
+    return define_input_output(G)
+
+
+@pytest.fixture
+def snowshoe_io_strengths(snowshoe_io):
+    """Fixed strength for every symbol of snowshoe_io."""
+    symbols = sorted({s for m in "ABCD" for s in create_matrix(snowshoe_io, "symbolic", m).free_symbols}, key=str)
+    return {symbol: 0.2 + 0.05 * i for i, symbol in enumerate(symbols)}
+
+
+@pytest.fixture
+def io_chain():
+    """Two states with an input chain A->B->C plus A->D and an output chain D->E->F plus C->F."""
+    G = nx.DiGraph()
+    G.add_edges_from([('A', 'B'), ('B', 'C'), ('C', 'D'), ('D', 'E'), ('E', 'F')], sign=1)
+    G.add_edges_from([('A', 'D'), ('C', 'C'), ('D', 'C'), ('D', 'D'), ('C', 'F')], sign=-1)
+    return define_input_output(G)
+
+
+@pytest.fixture
+def io_chain_with_direct_edge(io_chain):
+    """io_chain with a direct B->E edge from the input chain into the output chain."""
+    G = nx.DiGraph(io_chain)
+    G.add_edge('B', 'E', sign=-1)
+    return define_input_output(G)
+
+
+@pytest.fixture
+def keystone_predator():
+    """Hosack et al. (2009) Fig. 2: two competing, self-regulated prey and a generalist predator."""
+    A = [
+        [-1, -1, -1],
+        [-1, -1, -1],
+        [1, 1, 0],
+    ]
+    labels = ['Sp1', 'Sp2', 'Sp3']
+    return list_to_digraph(A, labels)
+
+
+@pytest.fixture
+def io_long_chain():
+    """Four-step input chain and four-step output chain, each with skip links."""
+    G = nx.DiGraph()
+    G.add_edges_from([('X1', 'X2'), ('V1', 'V2'), ('V2', 'V3'), ('V3', 'V4'), ('V4', 'X1'),
+                      ('X2', 'Z1'), ('Z1', 'Z2'), ('Z2', 'Z3'), ('Z2', 'Z4')], sign=1)
+    G.add_edges_from([('X1', 'X1'), ('X2', 'X2'), ('X2', 'X1'), ('V1', 'V3'), ('V2', 'V4'),
+                      ('Z1', 'Z3'), ('Z3', 'Z4')], sign=-1)
+    return define_input_output(G)
+
+
+@pytest.fixture
+def io_branched():
+    """Three states whose input and output webs both branch and reconverge."""
+    G = nx.DiGraph()
+    G.add_edges_from([('S1', 'S2'), ('S2', 'S3'), ('U1', 'U2'), ('U2', 'U3'), ('U3', 'S1'),
+                      ('U2', 'U4'), ('U4', 'U3'), ('U5', 'S3'), ('U3', 'S2'), ('S2', 'Y1'),
+                      ('Y2', 'Y3'), ('S3', 'Y2'), ('Y1', 'Y3'), ('Y4', 'Y3')], sign=1)
+    G.add_edges_from([('S1', 'S1'), ('S3', 'S3'), ('S2', 'S1'), ('S3', 'S2'), ('U1', 'U3'),
+                      ('U4', 'S2'), ('Y1', 'Y2'), ('S1', 'Y4')], sign=-1)
+    return define_input_output(G)
+
+
+@pytest.fixture
+def self_limited_pair():
+    """Two independent self-limited states."""
+    return list_to_digraph([[-1, 0], [0, -1]], ["A", "B"]).copy()
+
+
+@pytest.fixture
+def singular_complement():
+    """S feeds back through Y; without S, X and Y lack self-effects and depend only on Z."""
+    return list_to_digraph([[0, 0, 0, -1], [0, -1, -1, -1], [0, 1, 0, 0], [1, 1, 0, 0]], ["S", "Z", "X", "Y"]).copy()

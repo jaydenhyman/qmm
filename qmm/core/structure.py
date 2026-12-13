@@ -1,19 +1,20 @@
 """Define model structure in graph, matrix or equation forms."""
 
 import json
+import warnings
+from collections.abc import Mapping
 from typing import Union, List, Dict, Tuple, Literal
 import networkx as nx
 import pandas as pd
 import sympy as sp
-from .helper import get_nodes, _edge_prefix, _check_direct_io_edges
+from .helper import get_nodes, _edge_prefix, _check_signs
 
 
-def import_digraph(data: Union[str, dict], file_path: bool = True) -> nx.DiGraph:
+def import_digraph(data: Union[str, dict]) -> nx.DiGraph:
     """Import a JSON model and convert to a NetworkX DiGraph with sign attributes.
 
     Args:
         data: Path to JSON file or dictionary containing model structure
-        file_path: If True, data is a file path. If False, data is a dictionary
 
     Returns:
         nx.DiGraph: Signed directed graph (signed digraph)
@@ -23,43 +24,126 @@ def import_digraph(data: Union[str, dict], file_path: bool = True) -> nx.DiGraph
         from qmm import import_digraph
         model_dict = {
         "nodes": [{"id": "A"}, {"id": "B"}],
-        "edges": [{"from": "A", "to": "B", "arrows": {"to": {"type": "triangle"}}}]
+        "edges": [
+            {"from": "A", "to": "A", "sign": -1},
+            {"from": "A", "to": "B", "arrows": {"to": {"type": "triangle"}}}
+        ]
         }
-        list(import_digraph(model_dict, file_path=False).nodes())
+        list(import_digraph(model_dict).nodes())
         # ['A', 'B']
 
-        G = import_digraph(model_dict, file_path=False)
+        G = import_digraph(model_dict)
         list(G.edges(data='sign'))
-        # [('A', 'B', 1)]
+        # [('A', 'A', -1), ('A', 'B', 1)]
         ```
     """
-    if file_path:
+    if not isinstance(data, Mapping):
         with open(data, "r") as file:
             data = json.load(file)
+    if "nodes" not in data or "edges" not in data:
+        raise ValueError("Model needs nodes and edges")
     G = nx.DiGraph()
+    G.graph.update({k: v for k, v in data.items() if k not in ("nodes", "edges")})
     for node in data["nodes"]:
+        if "id" not in node:
+            raise ValueError(f"Node needs id: {node}")
+        if str(node["id"]) in G:
+            raise ValueError(f"Duplicate node: {node['id']}")
         att = {k: v for k, v in node.items() if k != "id"}
         if "title" not in att:
             att["title"] = None
         G.add_node(str(node["id"]), **att)
     for edge in data["edges"]:
+        if "from" not in edge or "to" not in edge:
+            raise ValueError(f"Edge needs from and to: {edge}")
         source, target = str(edge["from"]), str(edge["to"])
-        att = {k: v for k, v in edge.items() if k not in ["from", "to", "arrows"]}
-        arr = edge.get("arrows", {}).get("to", {})
-        if isinstance(arr, dict):
-            arr_type = arr.get("type")
-            if arr_type == "triangle":
-                att["sign"] = 1
-            elif arr_type == "circle":
-                att["sign"] = -1
+        if source not in G or target not in G:
+            raise ValueError(f"Unknown node: {source} -> {target}")
+        if G.has_edge(source, target):
+            raise ValueError(f"Duplicate edge: {source} -> {target}")
+        att = {k: v for k, v in edge.items() if k not in ["from", "to"]}
+        if "arrows" in edge:
+            try:
+                sign = {"triangle": 1, "circle": -1}[edge["arrows"]["to"]["type"]]
+            except (KeyError, TypeError):
+                raise ValueError(f"Invalid arrow: {source} -> {target}") from None
+            if "sign" in att and att["sign"] != sign:
+                warnings.warn(f"Sign corrected: {source} -> {target}", stacklevel=2)
+            att["sign"] = sign
+        if type(att.get("sign")) not in (int, float) or att["sign"] not in (-1, 1):
+            raise ValueError(f"Invalid sign: {source} -> {target}")
+        att["sign"] = int(att["sign"])
         if "dashes" not in att:
             att["dashes"] = False
         if "title" not in att:
             att["title"] = None
         G.add_edge(source, target, **att)
-    nx.set_node_attributes(G, "state", "category")
-    nx.freeze(G)
-    return G
+    subnetworks = list(nx.weakly_connected_components(G))
+    if len(subnetworks) > 1:
+        groups = "; ".join(str([n for n in G if n in s]) for s in subnetworks)
+        raise ValueError(f"Disconnected model: {groups}")
+    return define_input_output(G)
+
+
+def define_input_output(G: nx.DiGraph, remove_disconnected: bool = False) -> nx.DiGraph:
+    """Classify nodes as state, input or output from topology (any pre-set category is overwritten).
+
+    Sources (and source-chains) become inputs, sinks (and sink-chains) outputs; a
+    self-loop or feedback cycle keeps a node as state. Each separate subnetwork
+    must contain a feedback cycle or self-loop; otherwise its nodes are invalid.
+
+    Args:
+        G: NetworkX DiGraph representing signed digraph model
+        remove_disconnected: Keep only the largest subnetwork and warn about the dropped nodes
+
+    Returns:
+        nx.DiGraph: Model with input, state and output classification
+
+    Raises:
+        ValueError: Lists invalid node IDs when a subnetwork has no feedback.
+
+    Examples:
+        ```python
+        from qmm import define_input_output, load_digraph
+        G = load_digraph("snowshoe_io")
+        G_io = define_input_output(G)
+        (G_io.nodes['Inp1']['category'], G_io.nodes['Out1']['category'])
+        # ('input', 'output')
+        ```
+    """
+    if not isinstance(G, nx.DiGraph):
+        raise TypeError("Input must be a networkx.DiGraph.")
+    _check_signs(G)
+    G_def = G.copy()
+    if remove_disconnected:
+        largest = max(nx.weakly_connected_components(G_def), key=len, default=set())
+        dropped = [n for n in G_def if n not in largest]
+        if dropped:
+            warnings.warn(f"Dropped nodes: {dropped}", stacklevel=2)
+            G_def.remove_nodes_from(dropped)
+    nx.set_node_attributes(G_def, "state", "category")
+    invalid = [n for nodes in nx.weakly_connected_components(G_def)
+               if nx.is_directed_acyclic_graph(G_def.subgraph(nodes)) for n in nodes]
+    if invalid:
+        raise ValueError(f"Invalid nodes: {sorted(invalid, key=str)}")
+
+    def classify(role, here, there):
+        changed = True
+        while changed:
+            changed = False
+            for node in G_def.nodes():
+                if G_def.nodes[node]["category"] != "state" or G_def.has_edge(node, node) or not list(there(node)):
+                    continue
+                anchor = list(here(node))
+                if not anchor or all(G_def.nodes[n]["category"] == role for n in anchor):
+                    G_def.nodes[node]["category"] = role
+                    changed = True
+
+    classify("input", G_def.predecessors, G_def.successors)
+    classify("output", G_def.successors, G_def.predecessors)
+
+    nx.freeze(G_def)
+    return G_def
 
 
 def create_matrix(
@@ -104,12 +188,15 @@ def create_matrix(
         ```
     """
 
-    def sym(source: str, target: str, prefix: str) -> sp.Symbol:
-        return sp.Symbol(f"{prefix}_{target},{source}")
+    if form not in ("symbolic", "signed", "binary"):
+        raise ValueError("Invalid form. Choose 'symbolic', 'signed', 'binary'.")
+    invalid = get_nodes(G, "invalid")
+    if invalid:
+        raise ValueError(f"Invalid nodes: {invalid}")
 
-    def sign(source: str, target: str, prefix: str) -> Union[sp.Symbol, int]:
+    def sign(source: str, target: str) -> Union[sp.Symbol, int]:
         if form == "symbolic":
-            return sym(source, target, prefix) * G[source][target].get("sign", 1)
+            return sp.Symbol(f"{_edge_prefix(G, source, target)}_{target},{source}") * G[source][target].get("sign", 1)
         elif form == "signed":
             return G[source][target].get("sign", 1)
         else:
@@ -118,32 +205,31 @@ def create_matrix(
     def product(path: List[str]) -> Union[sp.Symbol, int]:
         effect = 1
         for i in range(len(path) - 1):
-            effect *= sign(path[i], path[i + 1], prefix)
+            effect *= sign(path[i], path[i + 1])
         return effect
 
     state_n = get_nodes(G, "state")
     input_n = get_nodes(G, "input")
     output_n = get_nodes(G, "output")
-    matrix_configs: Dict[str, Tuple[List[str], List[str], str, str]] = {
-        "A": (state_n, state_n, "a", "state"),
-        "B": (state_n, input_n, "b", "input"),
-        "C": (output_n, state_n, "c", "output"),
-        "D": (output_n, input_n, "d", "input"),
+    matrix_configs: Dict[str, Tuple[List[str], List[str], Tuple[str, ...]]] = {
+        "A": (state_n, state_n, ("state",)),
+        "B": (state_n, input_n, ("input",)),
+        "C": (output_n, state_n, ("output",)),
+        "D": (output_n, input_n, ("input", "output")),
     }
-    rows, cols, prefix, category = matrix_configs[matrix_type]
+    if matrix_type not in matrix_configs:
+        raise ValueError("Invalid matrix type. Choose 'A', 'B', 'C', 'D'.")
+    rows, cols, categories = matrix_configs[matrix_type]
     matrix = sp.zeros(len(rows), len(cols))
-    if matrix_type == "D":
-        _check_direct_io_edges(G)
-        return matrix
     for i, target in enumerate(rows):
         for j, source in enumerate(cols):
             if matrix_type == "A":
                 if G.has_edge(source, target):
-                    matrix[i, j] = sign(source, target, prefix)
+                    matrix[i, j] = sign(source, target)
             else:
-                paths = nx.all_simple_paths(G, source, target)
-                valid = [p for p in paths if all(G.nodes[n]["category"] == category for n in p[1:-1])]
-                matrix[i, j] = sum(product(path) for path in valid)
+                graph = G.subgraph([n for n in G if n in (source, target) or G.nodes[n].get("category") in categories])
+                paths = nx.all_simple_paths(graph, source, target)
+                matrix[i, j] = sum(product(path) for path in paths)
     return matrix
 
 
@@ -222,17 +308,11 @@ def nodes_table(G: nx.DiGraph) -> pd.DataFrame:
             symbol = f"y_{{{node_id}}}"
         else:
             symbol = f"x_{{{node_id}}}"
-        if category == "input":
-            category_label = "Input"
-        elif category == "output":
-            category_label = "Output"
-        else:
-            category_label = "State"
         rows.append(
             {
                 "Node": f"${symbol}$",
                 "Label": data.get("label", str(node_id)),
-                "Category": category_label,
+                "Category": category.capitalize(),
                 "Description": data.get("title"),
             }
         )

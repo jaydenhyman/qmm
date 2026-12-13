@@ -2,9 +2,9 @@ name: Python Package using uv
 
 on:
   push:
-    branches: [ '*' ]
+    branches: [ '**' ]
   release:
-    types: [created]
+    types: [published]
 
 jobs:
   build-linux:
@@ -12,7 +12,10 @@ jobs:
     strategy:
       max-parallel: 5
       matrix:
-        python-version: ['3.9', '3.10', '3.11', '3.12']
+        python-version: ['3.10', '3.11', '3.12', '3.13']
+        include:
+          - python-version: '3.10'
+            numpy: 'numpy<2'
 
     steps:
     - uses: actions/checkout@v4
@@ -30,19 +33,23 @@ jobs:
       run: |
         uv venv
         uv pip install -e ".[dev]"
+    - name: Pin NumPy
+      if: matrix.numpy
+      run: uv pip install "${{ matrix.numpy }}"
     - name: Lint with Ruff
       run: |
         uv run ruff check qmm
     - name: Run tests
       run: |
         uv run pytest test/
+        uv run pytest docs/getting-started.md --doctest-glob='*.md' -o doctest_optionflags=NORMALIZE_WHITESPACE
       env:
         PYTHONPATH: ${{ github.workspace }}
 
   publish:
     needs: build-linux
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'  # Only publish from main branch
+    if: github.event_name == 'release'
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python

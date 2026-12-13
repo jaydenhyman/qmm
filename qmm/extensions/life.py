@@ -1,14 +1,12 @@
 """Analyse change in life expectancy from press perturbations."""
 
 import sympy as sp
-from functools import cache
 from ..core.structure import create_matrix
 from ..core.press import adjoint_matrix
 from ..core.helper import get_nodes, get_weight
 from typing import Optional, Literal
 import networkx as nx
 
-@cache
 def birth_matrix(
     G: nx.DiGraph,
     form: Literal["symbolic", "signed"] = "symbolic",
@@ -42,8 +40,10 @@ def birth_matrix(
         # [1, 1, 0]])
         ```
     """
+    if form not in ("symbolic", "signed"):
+        raise ValueError("Invalid form. Choose 'symbolic', 'signed'.")
     A_sgn = create_matrix(G, form="signed")
-    A_sym = create_matrix(G, form="symbolic")
+    A_sym = create_matrix(G, form="symbolic") if form == "symbolic" else None
     nodes = get_nodes(G, "state")
     if perturb is not None and perturb not in nodes:
         raise ValueError(f"Perturbation node must be one of: {nodes}")
@@ -59,7 +59,6 @@ def birth_matrix(
     else:
         return sp.Matrix(n, n, lambda i, j: birth_element(i, j))
 
-@cache
 def death_matrix(
     G: nx.DiGraph,
     form: Literal["symbolic", "signed"] = "symbolic",
@@ -93,8 +92,10 @@ def death_matrix(
         # [0, 0, 1]])
         ```
     """
+    if form not in ("symbolic", "signed"):
+        raise ValueError("Invalid form. Choose 'symbolic', 'signed'.")
     A_sgn = create_matrix(G, form="signed")
-    A_sym = create_matrix(G, form="symbolic")
+    A_sym = create_matrix(G, form="symbolic") if form == "symbolic" else None
     nodes = get_nodes(G, "state")
     if perturb is not None and perturb not in nodes:
         raise ValueError(f"Perturbation node must be one of: {nodes}")
@@ -110,7 +111,6 @@ def death_matrix(
     else:
         return sp.Matrix(n, n, lambda i, j: death_element(i, j))
 
-@cache
 def life_expectancy_change(
     G: nx.DiGraph,
     form: Literal["symbolic", "signed"] = "symbolic",
@@ -126,7 +126,7 @@ def life_expectancy_change(
         perturb: Node to perturb (None for full matrix)
 
     Returns:
-        sp.Matrix: Change in life expectancy for each component
+        sp.Matrix: Change in life expectancy for each state variable
 
     References:
         - Dambacher, J.M., Levins, R., Rossignol, P.A. (2005). Life expectancy change in perturbed communities: Derivation and qualitative analysis. Mathematical Biosciences 197, 1–14.
@@ -163,7 +163,6 @@ def life_expectancy_change(
         return result.col(perturb_index)
     return result
 
-@cache
 def net_life_expectancy_change(
     G: nx.DiGraph,
     type: Literal["birth", "death"] = "birth",
@@ -175,7 +174,7 @@ def net_life_expectancy_change(
         type: Change in birth or death rate ('birth' or 'death')
 
     Returns:
-        sp.Matrix: Net life expectancy change for each component
+        sp.Matrix: Net life expectancy change for each state variable
 
     References:
         - Dambacher, J.M., Levins, R., Rossignol, P.A. (2005). Life expectancy change in perturbed communities: Derivation and qualitative analysis. Mathematical Biosciences 197, 1–14.
@@ -197,16 +196,9 @@ def net_life_expectancy_change(
         ```
     """
     amat = adjoint_matrix(G, form="signed")
-    birth = birth_matrix(G, form="signed")
-    death = death_matrix(G, form="signed")
-    delta_birth = death * amat * sp.Integer(-1)
-    delta_death = birth * amat * sp.Integer(-1)
-    if type == "birth":
-        return delta_birth
-    else:
-        return delta_death
+    matrix = death_matrix(G, form="signed") if type == "birth" else birth_matrix(G, form="signed")
+    return matrix * amat * sp.Integer(-1)
 
-@cache
 def absolute_life_expectancy_change(
     G: nx.DiGraph,
     type: Literal["birth", "death"] = "birth",
@@ -218,7 +210,7 @@ def absolute_life_expectancy_change(
         type: Change in birth or death rate ('birth' or 'death')
 
     Returns:
-        sp.Matrix: Absolute life expectancy change for each component
+        sp.Matrix: Absolute life expectancy change for each state variable
 
     References:
         - Dambacher, J.M., Levins, R., Rossignol, P.A. (2005). Life expectancy change in perturbed communities: Derivation and qualitative analysis. Mathematical Biosciences 197, 1–14.
@@ -239,27 +231,10 @@ def absolute_life_expectancy_change(
         # [1, 2, 2]])
         ```
     """
-    sym_amat = adjoint_matrix(G, form="symbolic")
-    n = sym_amat.shape[0]
-    sym_birth = birth_matrix(G, form="symbolic")
-    sym_death = death_matrix(G, form="symbolic")
-    sym_delta_birth = sp.expand(sp.Integer(-1) * sym_death * sym_amat)
-    sym_delta_death = sp.expand(sp.Integer(-1) * sym_birth * sym_amat)
+    delta = life_expectancy_change(G, type="birth" if type == "birth" else "death")
+    n = delta.rows
+    return sp.Matrix(n, n, [sum(value.count(sym) for sym in value.free_symbols) // n for value in delta])
 
-    def count_symbols(matrix_element):
-        return sum(matrix_element.count(sym) for sym in matrix_element.free_symbols)
-
-    def create_abs_matrix(sym_delta_matrix, n):
-        return sp.Matrix(n, n, lambda i, j: count_symbols(sym_delta_matrix[i, j]) // n)
-
-    abs_birth = create_abs_matrix(sym_delta_birth, n)
-    abs_death = create_abs_matrix(sym_delta_death, n)
-    if type == "birth":
-        return abs_birth
-    else:
-        return abs_death
-
-@cache
 def weighted_predictions_life_expectancy(
     G: nx.DiGraph,
     type: Literal["birth", "death"] = "birth",
@@ -308,14 +283,10 @@ def weighted_predictions_life_expectancy(
         # [1, 0, 0]])
         ```
     """
-    if type == "birth":
-        net = net_life_expectancy_change(G, type="birth")
-        absolute = absolute_life_expectancy_change(G, type="birth")
-    elif type == "death":
-        net = net_life_expectancy_change(G, type="death")
-        absolute = absolute_life_expectancy_change(G, type="death")
-    else:
+    if type not in ("birth", "death"):
         raise ValueError("type must be either 'birth' or 'death'")
+    net = net_life_expectancy_change(G, type=type)
+    absolute = absolute_life_expectancy_change(G, type=type)
     if as_nan:
         weighted = get_weight(net, absolute)
     else:

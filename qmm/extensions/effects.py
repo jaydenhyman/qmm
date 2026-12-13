@@ -1,12 +1,14 @@
 """Analyse cumulative effects from perturbation scenarios with multiple-inputs and multiple-outputs."""
 
-import warnings
 import numpy as np
 import pandas as pd
 import sympy as sp
+import itertools
+import warnings
 import networkx as nx
-from functools import cache
 from ..core.helper import (
+    _build_model_variant,
+    _group_uncertain_edges,
     get_nodes,
     get_weight,
     get_positive,
@@ -16,79 +18,17 @@ from ..core.helper import (
     _parse_perturbations,
     _parse_observations,
     get_dashed_alternatives,
-    _check_signs,
-    _check_direct_io_edges,
     _edge_prefix,
+    perm,
 )
-from ..core.structure import create_matrix
+from ..core.structure import create_matrix, define_input_output
 from ..core.press import (
     adjoint_matrix,
     absolute_feedback_matrix,
 )
-from typing import Callable, Dict, Optional, Any, Tuple, Literal, Union
+from typing import Callable, Dict, Optional, Any, Tuple, Literal, Union, Iterator
 
 
-def define_input_output(G: nx.DiGraph, remove_disconnected: bool = True) -> nx.DiGraph:
-    """Classify nodes as state, input or output from topology (any pre-set category is overwritten).
-
-    Sources (and source-chains) become inputs, sinks (and sink-chains) outputs; a
-    self-loop or feedback cycle keeps a node as state.
-
-    Args:
-        G: NetworkX DiGraph representing signed digraph model
-        remove_disconnected: Remove all but the largest weakly-connected
-            component (warns about dropped nodes)
-
-    Returns:
-        nx.DiGraph: Model with input, state and output classification
-
-    Examples:
-        ```python
-        from qmm import define_input_output, load_digraph
-        G = load_digraph("snowshoe_io")
-        G_io = define_input_output(G)
-        (G_io.nodes['Inp1']['category'], G_io.nodes['Out1']['category'])
-        # ('input', 'output')
-        ```
-    """
-    if not isinstance(G, nx.DiGraph):
-        raise TypeError("Input must be a networkx.DiGraph.")
-    _check_signs(G)
-    G_def = G.copy()
-    if remove_disconnected:
-        components = list(nx.connected_components(G_def.to_undirected()))
-        if len(components) > 1:
-            largest = max(components, key=lambda c: (len(c), sorted(c)))
-            dropped = sorted(n for c in components if c != largest for n in c)
-            warnings.warn(
-                f"define_input_output: dropping {len(dropped)} node(s) in "
-                f"{len(components) - 1} smaller disconnected component(s): {dropped}"
-            )
-            G_def.remove_nodes_from(dropped)
-    nx.set_node_attributes(G_def, "state", "category")
-
-    # Inputs then outputs, each a fixpoint (order-independent); self-loop/feedback nodes stay state.
-    def classify(role, here, there):
-        changed = True
-        while changed:
-            changed = False
-            for node in G_def.nodes():
-                if G_def.nodes[node]["category"] != "state" or G_def.has_edge(node, node) or not list(there(node)):
-                    continue
-                anchor = list(here(node))
-                if not anchor or all(G_def.nodes[n]["category"] == role for n in anchor):
-                    G_def.nodes[node]["category"] = role
-                    changed = True
-
-    classify("input", G_def.predecessors, G_def.successors)
-    classify("output", G_def.successors, G_def.predecessors)
-
-    _check_direct_io_edges(G_def)
-    nx.freeze(G_def)
-    return G_def
-
-
-@cache
 def direct_effects(
     G: nx.DiGraph,
     form: Literal["net", "absolute", "positive", "negative"] = "net",
@@ -117,7 +57,6 @@ def direct_effects(
     return get_positive(signed, binary) if form == "positive" else get_negative(signed, binary)
 
 
-@cache
 def cumulative_effects(
     G: nx.DiGraph,
     form: Literal["symbolic", "signed", "binary"] = "symbolic",
@@ -156,11 +95,12 @@ def cumulative_effects(
     """
     if form not in ("symbolic", "signed", "binary"):
         raise ValueError("Invalid form. Choose 'symbolic', 'signed', 'binary'.")
-    B = create_matrix(G, form=form, matrix_type="B")
-    C = create_matrix(G, form=form, matrix_type="C")
-    D = create_matrix(G, form=form, matrix_type="D")
-    effects = absolute_feedback_matrix(G) if form == "binary" else adjoint_matrix(G, form=form)
-    cemat = sp.BlockMatrix([[effects, effects * B], [C * effects, C * effects * B + D]]).as_explicit()
+    A, B, C, D = (create_matrix(G, form=form, matrix_type=m) for m in "ABCD")
+    if form == "binary":
+        effects, system = absolute_feedback_matrix(G), perm(sp.matrix2numpy(A, dtype=int))
+    else:
+        effects, system = adjoint_matrix(G, form=form), (-A).det(method="berkowitz")
+    cemat = sp.BlockMatrix([[effects, effects * B], [C * effects, C * effects * B + D * system]]).as_explicit()
     if form != "symbolic":
         cemat = cemat.subs({sym: 1 for sym in cemat.free_symbols})
     return sp.expand(cemat)
@@ -187,7 +127,6 @@ def _tabulate_effects(
     return df
 
 
-@cache
 def net_effects(G: nx.DiGraph) -> sp.Matrix:
     """Calculate net cumulative effects from multiple inputs.
 
@@ -212,7 +151,6 @@ def net_effects(G: nx.DiGraph) -> sp.Matrix:
     return cumulative_effects(G, form="signed")
 
 
-@cache
 def absolute_effects(G: nx.DiGraph) -> sp.Matrix:
     """Calculate absolute effects from multiple inputs.
 
@@ -237,7 +175,6 @@ def absolute_effects(G: nx.DiGraph) -> sp.Matrix:
     return cumulative_effects(G, form="binary")
 
 
-@cache
 def weighted_effects(G: nx.DiGraph) -> sp.Matrix:
     """Calculate ratio of net to total terms for predicting cumulative effects.
 
@@ -262,7 +199,6 @@ def weighted_effects(G: nx.DiGraph) -> sp.Matrix:
     return get_weight(net_effects(G), absolute_effects(G))
 
 
-@cache
 def sign_determinacy_effects(
     G: nx.DiGraph,
     method: Literal["average", "95_bound"] = "average",
@@ -296,63 +232,141 @@ def sign_determinacy_effects(
         # [  1,   1, -1, 1/2,  1]])
         ```
     """
+    net = net_effects(G)
     absolute = absolute_effects(G)
-    return sign_determinacy(weighted_effects(G), absolute, method=method)
+    return sign_determinacy(get_weight(net, absolute), absolute, method=method)
 
 
-@cache
 def get_simulations(
     G: nx.DiGraph,
     n_sim: int = 10000,
     dist: Literal["uniform", "weak", "moderate", "strong", "uniform_two_oom"] = "uniform",
     seed: int = 42,
-    perturb: Optional[Tuple[str, int]] = None,
+    perturb: Optional[Union[Tuple[str, int], Tuple[Tuple[str, int], ...]]] = None,
     observe: Optional[Tuple[Tuple[str, int], ...]] = None,
     presample: Optional[Callable[[Tuple[sp.Symbol, ...]], Dict[sp.Symbol, Any]]] = None,
     return_samples: bool = False,
-    average_uncertain: bool = False,
+    uncertain_interactions: Literal["sample", "enumerate"] = "sample",
+    pair_reciprocal: bool = True,
+    max_attempts: Optional[int] = None,
+    condition: bool = True,
 ) -> Dict[str, Any]:
-    """Calculate average proportion of positive and negative effects from stable numerical simulations.
+    """Collect numerical simulations over one sampled batch or every enumerated structure.
 
     Args:
-        G: NetworkX DiGraph representing signed digraph model
-        n_sim: Number of simulations
-        dist: Distribution for sampling
-        seed: Random seed
-        perturb: Optional perturbations (node, sign)
-        observe: Optional observations (node, sign)
-        presample: Optional callable that receives the tuple of free symbols and
-            returns a mapping of symbol substitutions to apply before sampling.
-        return_samples: If True, include dict mapping symbol names to arrays of sampled values
-        average_uncertain: If True, sample edges marked dashes=True in/out each draw (structure averaging)
+        G: Signed digraph with state, input and output categories.
+        n_sim: Target stable draws per batch; observation matches when condition=True.
+        dist: Distribution of interaction strengths.
+        seed: Random seed.
+        perturb: One (node, sign) pair or a tuple of pairs for simultaneous unit presses.
+        observe: Optional (node, sign) pairs; signs are -1, 0 or 1. Zero matches only an exact
+            zero response; cancellation under tied strengths is not treated as no effect.
+        presample: Callable receiving coefficient symbols and returning substitutions.
+        return_samples: Include coefficient strengths for each stable draw.
+        uncertain_interactions: 'sample' draws a probability uniformly from 0 to 1 for each attempt,
+            then keeps each uncertain interaction independently with that probability.
+            'enumerate' visits every combination and collects n_sim draws for each.
+        pair_reciprocal: Keep or drop reciprocal dashed edges together.
+        max_attempts: Maximum draws attempted per batch; defaults to 100 * n_sim.
+        condition: Require observation matches to reach n_sim. Use False to estimate
+            likelihoods from a fixed number of stable draws.
 
     Returns:
-        Dict containing effects, valid_sims, all_nodes, tmat, prop_stable, attempts, and optionally samples.
+        Dictionary with effects, valid_sims, all_nodes, tmat, prop_stable,
+        attempts, n_stable, structures, perturb, interactions, signs, and optionally samples.
+        All stable draws are retained; valid_sims flags observation matches. structures
+        contains the bit mask of present uncertain interactions for each draw, with bit i
+        for the edges in interactions[i]. perturb holds the (node, sign) presses, and
+        signs holds the sign of each edge.
+
+    Raises:
+        ValueError: Invalid sampling options or incompatible node categories.
+        RuntimeError: A batch cannot reach n_sim within max_attempts. An enumerated
+            structure with no matching draw is dropped with a warning; if none remain, raises.
 
     Examples:
         ```python
         from qmm import get_simulations, load_digraph
-        result = get_simulations(load_digraph("snowshoe_io"), n_sim=1000, perturb=('Inp1', 1))
-        result['effects'][0]
-        # array([ 1.29385476,  2.55918625,  3.12917778, -1.74767706,  2.48217995])
+        result = get_simulations(load_digraph("snowshoe"), n_sim=10, seed=42)
+        len(result["effects"])
+        # 10
+        result["effects"][0].shape
+        # (3, 3)
         ```
     """
+    batches = _simulate(G, n_sim, dist, seed, perturb, observe, presample,
+                        return_samples, uncertain_interactions, pair_reciprocal,
+                        condition=condition, max_attempts=max_attempts)
+    result = next(batches)
+    samples = [result["samples"]] if return_samples else []
+    for batch in batches:
+        for key in ("effects", "valid_sims", "structures"):
+            result[key].extend(batch[key])
+        result["attempts"] += batch["attempts"]
+        result["n_stable"] += batch["n_stable"]
+        if return_samples:
+            samples.append(batch["samples"])
+    result["prop_stable"] = result["n_stable"] / result["attempts"]
+    if return_samples:
+        result["samples"] = {name: np.concatenate([sample[name] for sample in samples])
+                             for name in result["samples"]}
+    return result
 
+
+def _simulate(
+    G: nx.DiGraph,
+    n_sim: int = 10000,
+    dist: Literal["uniform", "weak", "moderate", "strong", "uniform_two_oom"] = "uniform",
+    seed: int = 42,
+    perturb: Optional[Union[Tuple[str, int], Tuple[Tuple[str, int], ...]]] = None,
+    observe: Optional[Tuple[Tuple[str, int], ...]] = None,
+    presample: Optional[Callable[[Tuple[sp.Symbol, ...]], Dict[sp.Symbol, Any]]] = None,
+    return_samples: bool = False,
+    uncertain_interactions: Literal["sample", "enumerate"] = "sample",
+    pair_reciprocal: bool = True,
+    condition: bool = True,
+    max_attempts: Optional[int] = None,
+) -> Iterator[Dict[str, Any]]:
+    """Yield one batch of stable draws per enumerated structure, or one sampled batch.
+
+    Each batch holds every stable draw with valid_sims flagging observation matches;
+    effects use each draw's structure to set cells without terms to exact zero.
+    """
+    if isinstance(n_sim, (bool, np.bool_)) or not isinstance(n_sim, (int, np.integer)) or n_sim <= 0:
+        raise ValueError("n_sim must be a positive integer.")
+    if max_attempts is None:
+        max_attempts = 100 * int(n_sim)
+    if isinstance(max_attempts, (bool, np.bool_)) or not isinstance(max_attempts, (int, np.integer)) or max_attempts <= 0:
+        raise ValueError("max_attempts must be a positive integer.")
     rng = np.random.RandomState(seed)
 
     A_sym, B_sym, C_sym, D_sym = (create_matrix(G, form="symbolic", matrix_type=m) for m in "ABCD")
     symbols_all = {s for m in (A_sym, B_sym, C_sym, D_sym) if m for s in m.free_symbols}
     symbols_all = tuple(sorted(symbols_all, key=str))
     fixed_subs = {}
+    if uncertain_interactions not in ("sample", "enumerate"):
+        raise ValueError("uncertain_interactions must be 'sample' or 'enumerate'.")
+    interactions = _group_uncertain_edges(G, pair_reciprocal)
+    uncertain_symbols = {sp.Symbol(f"{_edge_prefix(G, u, v)}_{v},{u}") for group in interactions for u, v in group}
+    matrix_subs = {}
 
     if presample and symbols_all and (subs := presample(symbols_all)):
         fixed_subs = {sym: subs[sym] for sym in symbols_all if sym in subs}
-        A_sym, B_sym, C_sym, D_sym = (m.subs(subs) if m else None for m in (A_sym, B_sym, C_sym, D_sym))
+        matrix_subs = {sym: value for sym, value in subs.items() if sym not in uncertain_symbols}
+        A_sym, B_sym, C_sym, D_sym = (m.subs(matrix_subs) if m else None for m in (A_sym, B_sym, C_sym, D_sym))
         symbols_sampled = tuple(sorted({s for m in (A_sym, B_sym, C_sym, D_sym) if m for s in m.free_symbols}, key=str))
     else:
         symbols_sampled = symbols_all
+    fixed_uncertain = {sym: sym.subs(fixed_subs)
+                       for sym in uncertain_symbols if sym in fixed_subs}
+    symbols_sampled = tuple(sorted(set(symbols_sampled) | uncertain_symbols |
+                                   {s for expr in fixed_uncertain.values() for s in expr.free_symbols}, key=str))
+    fixed_indices = [symbols_sampled.index(sym) for sym in fixed_uncertain]
+    fixed_fn = sp.lambdify(symbols_sampled, list(fixed_uncertain.values())) if fixed_uncertain else None
 
     state, inputs, outputs = (get_nodes(G, t) for t in ("state", "input", "output"))
+    if not state:
+        raise ValueError("Model needs state nodes")
     all_nodes = state + inputs + outputs
     n_x, n_u, n_y = len(state), len(inputs), len(outputs)
 
@@ -362,19 +376,31 @@ def get_simulations(
         if unknown:
             raise ValueError(f"Unknown observation node(s): {unknown}. Valid response nodes: {list(response_idx)}")
     perturb_nodes = state + inputs
-    if perturb and perturb[0] not in perturb_nodes:
-        raise ValueError(f"Perturbation node '{perturb[0]}' not found.")
-    p_idx, p_sign = (perturb_nodes.index(perturb[0]), perturb[1]) if perturb else (None, 1)
+    presses = (perturb,) if perturb and isinstance(perturb[0], str) else tuple(perturb or ())
+    for node, _ in presses:
+        if node not in perturb_nodes:
+            raise ValueError(f"Perturbation node '{node}' not found.")
+    for node, sign in presses + tuple(observe or ()):
+        if sign not in (-1, 0, 1):
+            raise ValueError(f"Sign must be -1, 0 or 1: {node}")
+    p_cols = [perturb_nodes.index(node) for node, _ in presses]
+    p_signs = [sign for _, sign in presses]
+    if observe and not p_cols:
+        raise ValueError("Observations require a perturbation.")
+
+    def no_effect_cells(counts):
+        return counts[:, p_cols] == 0 if p_cols else counts == 0
 
     tmat = sp.matrix2numpy(absolute_effects(G)).astype(int)
+    no_effect = no_effect_cells(tmat)
 
     A_fn = sp.lambdify(symbols_sampled, A_sym)
     B_fn = sp.lambdify(symbols_sampled, B_sym) if n_u and B_sym else None
     C_fn = sp.lambdify(symbols_sampled, C_sym) if n_y and C_sym else None
     D_fn = sp.lambdify(symbols_sampled, D_sym) if D_sym and D_sym.shape != (0, 0) else None
 
-    def compute_sample(values):
-        A = A_fn(*values)
+    def evaluate_sample(values, mask):
+        A = np.asarray(A_fn(*values), dtype=float).reshape(n_x, n_x)
         if not np.all(np.real(np.linalg.eigvals(A)) < 0):
             return None
         try:
@@ -384,68 +410,108 @@ def get_simulations(
         B = B_fn(*values) if B_fn else np.zeros((n_x, 0))
         C = C_fn(*values) if C_fn else np.zeros((0, n_x))
         D = D_fn(*values) if D_fn else np.zeros((n_y, n_u))
-        E = np.block([[inv_A, inv_A @ B], [C @ inv_A, C @ inv_A @ B + D]]) if n_x else np.zeros((n_y, n_u))
-        effect = E[:, p_idx] * p_sign if p_idx is not None else E
-        return effect
+        E = np.block([[inv_A, inv_A @ B], [C @ inv_A, C @ inv_A @ B + D]]) if n_u or n_y else inv_A
+        if not np.isfinite(E).all():
+            return None
+        effect = np.where(mask, 0.0, E[:, p_cols] if p_cols else E)
+        if p_cols:
+            effect = np.sum(effect * p_signs, axis=1)
+        return effect if np.isfinite(effect).all() else None
 
-    def is_valid(effect, tmat_ref):
-        if not observe or tmat_ref is None:
-            return True
-        for node, obs in observe:
-            idx = response_idx[node]
-            expected = tmat_ref[idx, p_idx] != 0
-            if (expected and (obs == 0 or np.sign(effect[idx]) != obs)) or (not expected and obs != 0):
-                return False
-        return True
+    group_idx = [[symbols_sampled.index(sp.Symbol(f"{_edge_prefix(G, u, v)}_{v},{u}")) for u, v in group]
+                 for group in interactions]
+    base_cls = {n: d.get("category", "state") for n, d in G.nodes(data=True)}
+    masks: Dict[int, np.ndarray] = {}
 
-    uncertain = [(u, v, symbols_sampled.index(sp.Symbol(f"{_edge_prefix(G, u, v)}_{v},{u}")))
-                 for u, v, d in G.edges(data=True) if d.get("dashes")] if average_uncertain else []
-    base_cls, checked = {n: d.get("category", "state") for n, d in G.nodes(data=True)}, set()
-    effects, valid_sims, samples = [], [], []
-    attempts, max_attempts = 0, n_sim * 100
-    while len(effects) < n_sim and attempts < max_attempts:
-        attempts += 1
-        values = _random_sampler(dist, len(symbols_sampled), rng)
-        if uncertain:
-            keep = rng.uniform(size=len(uncertain)) < rng.uniform()
-            if (k := tuple(keep)) not in checked:
-                variant = nx.DiGraph(G)
-                variant.remove_edges_from([(u, v) for ke, (u, v, _) in zip(keep, uncertain) if not ke])
-                if {n: d.get("category", "state") for n, d in define_input_output(variant, remove_disconnected=False).nodes(data=True)} != base_cls:
-                    raise ValueError("Excluding an uncertain edge re-classifies a node; structure averaging halted.")
-                checked.add(k)
-            values[[i for ke, (_, _, i) in zip(keep, uncertain) if not ke]] = 0.0
-        if (effect := compute_sample(values)) is None:
-            continue
-        effects.append(effect)
-        valid_sims.append(is_valid(effect, tmat))
-        if return_samples:
-            samples.append(values)
+    def get_zero_effect_mask(present):
+        code = sum(int(keep) << i for i, keep in enumerate(present))
+        if code not in masks:
+            masks[code] = no_effect
+            if interactions:
+                variant = define_input_output(_build_model_variant(G, interactions, present))
+                changed = [n for n, category in variant.nodes(data="category") if category != base_cls[n]]
+                if changed:
+                    raise ValueError(f"Nodes change category: {', '.join(map(str, changed))}")
+                if not n_u and not n_y and all(variant.has_edge(node, node) for node in state):
+                    reachable = [nx.descendants(variant, node) | {node}
+                                 for node in ([node for node, _ in presses] if p_cols else state)]
+                    masks[code] = np.array([[node not in reached for reached in reachable] for node in state])
+                elif p_cols and not n_u and not n_y:
+                    masks[code] = np.column_stack([
+                        np.asarray(absolute_feedback_matrix(variant, node), dtype=int).ravel() == 0
+                        for node, _ in presses
+                    ])
+                else:
+                    masks[code] = no_effect_cells(np.asarray(absolute_effects(variant), dtype=int))
+        return code, masks[code]
 
-    if len(effects) < n_sim:
-        raise RuntimeError(f"Maximum iterations reached. Stable proportion: {len(effects) / max_attempts:.4f}")
-
-    result = {
-        "effects": effects,
-        "valid_sims": valid_sims,
-        "all_nodes": all_nodes,
-        "tmat": tmat,
-        "prop_stable": len(effects) / attempts,
-        "attempts": attempts,
-        "n_stable": len(effects),
+    sampled_index = {sym: i for i, sym in enumerate(symbols_sampled)}
+    sample_functions = {
+        sym: sp.lambdify(symbols_sampled, sym.subs(matrix_subs))
+        for sym in fixed_subs if return_samples and sym not in uncertain_symbols
     }
-    if return_samples:
-        n_samples = len(samples)
-        sampled_index = {sym: i for i, sym in enumerate(symbols_sampled)}
-        result_samples = {}
-        for sym in symbols_all:
-            if sym in sampled_index:
-                idx = sampled_index[sym]
-                result_samples[str(sym)] = np.array([s[idx] for s in samples])
-            elif sym in fixed_subs:
-                result_samples[str(sym)] = np.full(n_samples, fixed_subs[sym])
-        result["samples"] = result_samples
-    return result
+
+    variants = itertools.product((False, True), repeat=len(interactions)) if uncertain_interactions == "enumerate" else (None,)
+    yielded = False
+    for present in variants:
+        effects, valid_sims, samples, structure_ids = [], [], [], []
+        attempts, drawn = 0, 0
+        if uncertain_interactions == "enumerate":
+            masks.clear()
+        while drawn < n_sim and attempts < max_attempts:
+            attempts += 1
+            sampled_structure = present
+            values = _random_sampler(dist, len(symbols_sampled), rng)
+            if fixed_fn:
+                values[fixed_indices] = fixed_fn(*values)
+            if sampled_structure is None:
+                sampled_structure = tuple(rng.uniform(size=len(interactions)) < rng.uniform()) if interactions else ()
+            code, mask = get_zero_effect_mask(sampled_structure)
+            values[[i for keep, idx in zip(sampled_structure, group_idx) if not keep for i in idx]] = 0.0
+            effect = evaluate_sample(values, mask)
+            if effect is not None:
+                effects.append(effect)
+                structure_ids.append(code)
+                valid_sims.append(all(np.sign(effect[response_idx[node]]) == obs for node, obs in observe or ()))
+                if return_samples:
+                    samples.append(values)
+            drawn += effect is not None and (not condition or valid_sims[-1])
+        if drawn == 0 and present is not None and condition and observe:
+            warnings.warn(f"No matching draws for structure {get_zero_effect_mask(present)[0]}", stacklevel=3)
+            continue
+        if drawn < n_sim:
+            label = f" for structure {get_zero_effect_mask(present)[0]}" if present is not None else ""
+            raise RuntimeError(f"Maximum iterations reached{label}. Matched {drawn}/{n_sim} draws.")
+
+        result = {
+            "effects": effects,
+            "valid_sims": valid_sims,
+            "all_nodes": all_nodes,
+            "tmat": tmat,
+            "prop_stable": len(effects) / attempts,
+            "attempts": attempts,
+            "n_stable": len(effects),
+            "structures": structure_ids,
+            "perturb": presses,
+            "interactions": interactions,
+            "signs": {(u, v): sign for u, v, sign in G.edges(data="sign", default=1)},
+        }
+        if return_samples:
+            n_samples = len(samples)
+            sample_array = np.asarray(samples)
+            result_samples = {}
+            for sym in symbols_all:
+                if sym in sample_functions:
+                    values = sample_functions[sym](*sample_array.T)
+                    result_samples[str(sym)] = np.broadcast_to(values, (n_samples,)).copy()
+                elif sym in sampled_index:
+                    idx = sampled_index[sym]
+                    result_samples[str(sym)] = sample_array[:, idx].copy()
+            result["samples"] = result_samples
+        yielded = True
+        yield result
+    if not yielded:
+        raise RuntimeError("No structure matched the observations")
 
 
 def _sign_counts(effects) -> Tuple[np.ndarray, np.ndarray]:
@@ -458,23 +524,29 @@ def simulation_effects(
     n_sim: int = 10000,
     dist: Literal["uniform", "weak", "moderate", "strong", "uniform_two_oom"] = "uniform",
     seed: int = 42,
-    positive_only: bool = False,
+    mode: Literal["dominant", "positive"] = "dominant",
     presample: Optional[Callable[[Tuple[sp.Symbol, ...]], Dict[sp.Symbol, Any]]] = None,
-    average_uncertain: bool = False,
+    uncertain_interactions: Literal["sample", "enumerate"] = "sample",
+    pair_reciprocal: bool = True,
 ) -> sp.Matrix:
     """Performs numerical simulations of cumulative effects using random interaction strengths.
 
     Args:
         G: NetworkX DiGraph representing signed digraph model
-        n_sim: Number of simulations
+        n_sim: Stable draws per structure.
         dist: Distribution for sampling ("uniform", "weak", "moderate", "strong")
         seed: Random seed
-        positive_only: Return just the proportion of positive responses instead of sign-dominant proportions
+        mode: 'dominant' for the signed proportion of the dominant sign,
+            or 'positive' for the proportion of positive responses
         presample: Optional callable passed through to get_simulations
-        average_uncertain: Passed through to get_simulations (structure averaging over uncertain links)
+        uncertain_interactions: Sample uncertain interactions, or average every structure equally.
+        pair_reciprocal: Keep or drop reciprocal dashed edges together.
 
     Returns:
         SymPy Matrix containing simulation results
+
+    Raises:
+        ValueError: If mode is invalid.
 
     Examples:
         ```python
@@ -487,7 +559,7 @@ def simulation_effects(
         # [-0.517, -0.517,  1.0,  0.526, -1.0],
         # [   1.0,    1.0, -1.0, -0.513,  1.0]])
 
-        simulation_effects(load_digraph("snowshoe_io"), n_sim=1000, positive_only=True)
+        simulation_effects(load_digraph("snowshoe_io"), n_sim=1000, mode="positive")
         # Matrix([
         # [  1.0,   0.0, 1.0,   1.0, 0.0],
         # [  1.0,   1.0, 0.0, 0.487, 1.0],
@@ -496,15 +568,19 @@ def simulation_effects(
         # [  1.0,   1.0, 0.0, 0.487, 1.0]])
         ```
     """
-    sims = get_simulations(G, n_sim, dist, seed, presample=presample, average_uncertain=average_uncertain)
+    if mode not in ("dominant", "positive"):
+        raise ValueError("Invalid mode. Choose 'dominant' or 'positive'.")
+    positive, negative, count = 0, 0, 0
+    for sims in _simulate(G, n_sim, dist, seed, presample=presample,
+                          uncertain_interactions=uncertain_interactions, pair_reciprocal=pair_reciprocal):
+        pos, neg = _sign_counts(sims["effects"])
+        positive += pos / sims["n_stable"]
+        negative += neg / sims["n_stable"]
+        count += 1
+    positive, negative = positive / count, negative / count
     tmat = sims["tmat"]
     n_rows, n_cols = tmat.shape
-
-    positive, negative = _sign_counts(sims["effects"])
-
-    smat = positive / n_sim if positive_only else np.where(
-        negative > positive, -negative / n_sim, positive / n_sim
-    )
+    smat = positive if mode == "positive" else np.where(negative > positive, -negative, positive)
     smat = [[sp.nan if not tmat[i, j] else smat[i, j] for j in range(n_cols)] for i in range(n_rows)]
     return sp.Matrix(smat)
 
@@ -518,83 +594,86 @@ def simulations_table(
     seed: int = 42,
     combinations: bool = True,
     presample: Optional[Callable[[Tuple[sp.Symbol, ...]], Dict[sp.Symbol, Any]]] = None,
+    pair_reciprocal: bool = True,
 ) -> pd.DataFrame:
     """Summarise simulation effects across model variants for each response node.
 
     Args:
         G: NetworkX DiGraph representing signed digraph model
-        perturb: Node and sign to perturb (perturbation string)
+        perturb: Comma-separated node:sign pairs applied simultaneously with equal unit magnitudes
         observe: Observation string (node:sign, comma-separated allowed) to filter simulations
-        n_sim: Number of simulations
+        n_sim: Stable draws per structure.
         dist: Distribution for sampling
         seed: Random seed
         combinations: If True, evaluate every combination of dashed edges
         presample: Optional callable passed through to get_simulations
+        pair_reciprocal: If True, a reciprocal pair of dashed edges is one uncertain interaction kept or dropped together
 
     Returns:
-        pd.DataFrame: Table of counts for negative, no effect, and positive responses
+        pd.DataFrame: Table of counts for negative, zero, and positive responses
 
     Examples:
         ```python
         from qmm import load_digraph, simulations_table
         simulations_table(load_digraph("snowshoe_io"), perturb='Inp1:+', n_sim=1000)
-        #    model effect_on  negative  no_effect  positive  valid_sims  stable_sims  attempts
-        # 0      1         R         0          0      1000        1000         1000      1000
-        # 1      1         C       513          0       487        1000         1000      1000
-        # 2      1         P       513          0       487        1000         1000      1000
-        # 3      1      Out1       474          0       526        1000         1000      1000
-        # 4      1      Out2       513          0       487        1000         1000      1000
+        #    Model Effect on  Negative  Zero  Positive  Valid draws  Stable draws  Attempts
+        # 0      1         R         0     0      1000         1000          1000      1000
+        # 1      1         C       513     0       487         1000          1000      1000
+        # 2      1         P       513     0       487         1000          1000      1000
+        # 3      1      Out1       474     0       526         1000          1000      1000
+        # 4      1      Out2       513     0       487         1000          1000      1000
         ```
     """
-    variants = get_dashed_alternatives(G, combinations=combinations)
+    G = define_input_output(G)
+    variants = [define_input_output(g) for g in get_dashed_alternatives(G, combinations=combinations, pair_reciprocal=pair_reciprocal)]
+    categories = dict(G.nodes(data="category"))
+    for g in variants:
+        changed = [n for n, c in g.nodes(data="category") if c != categories[n]]
+        if changed:
+            raise ValueError(f"Nodes change category: {', '.join(map(str, changed))}")
     observations = _parse_observations(observe) if observe else None
     rows = []
 
     for model_idx, g in enumerate(variants, start=1):
-        graph, pert = _parse_perturbations(g, perturb)
-        sims = get_simulations(
-            graph,
+        response_nodes = get_nodes(g, "state") + get_nodes(g, "output")
+        if not response_nodes:
+            continue
+        pert = _parse_perturbations(g, perturb)
+        sims = next(_simulate(
+            g,
             n_sim=n_sim,
             dist=dist,
             seed=seed,
             perturb=pert,
             observe=observations,
             presample=presample,
-        )
+            condition=False,
+        ))
 
-        response_nodes = get_nodes(g, "state") + get_nodes(g, "output")
-        if not response_nodes:
-            continue
         node_count = len(response_nodes)
-        p_idx = sims["all_nodes"].index(pert[0])
-        tmat = sims["tmat"][:node_count, :]
-
         valid_effects = [effect[:node_count] for effect, valid in zip(sims["effects"], sims["valid_sims"]) if valid]
         valid_count = len(valid_effects)
         if valid_count:
-            positive, negative = (c.astype(int) for c in _sign_counts(valid_effects))
+            positive, negative = _sign_counts(valid_effects)
         else:
             negative = np.zeros(node_count, dtype=int)
             positive = np.zeros(node_count, dtype=int)
-        has_effect = tmat[:, p_idx] != 0
-        no_effect = np.where(has_effect, 0, valid_count).astype(int)
-        negative = np.where(has_effect, negative, 0).astype(int)
-        positive = np.where(has_effect, positive, 0).astype(int)
+        zero = valid_count - negative - positive
 
         for i, node in enumerate(response_nodes):
             row = {
-                "model": model_idx,
-                "effect_on": node,
-                "negative": int(negative[i]),
-                "no_effect": int(no_effect[i]),
-                "positive": int(positive[i]),
-                "valid_sims": int(valid_count),
-                "stable_sims": int(sims["n_stable"]),
-                "attempts": int(sims["attempts"]),
+                "Model": model_idx,
+                "Effect on": node,
+                "Negative": int(negative[i]),
+                "Zero": int(zero[i]),
+                "Positive": int(positive[i]),
+                "Valid draws": int(valid_count),
+                "Stable draws": int(sims["n_stable"]),
+                "Attempts": int(sims["attempts"]),
             }
             rows.append(row)
 
-    cols = ["model", "effect_on", "negative", "no_effect", "positive", "valid_sims", "stable_sims", "attempts"]
+    cols = ["Model", "Effect on", "Negative", "Zero", "Positive", "Valid draws", "Stable draws", "Attempts"]
     return pd.DataFrame(rows, columns=cols)
 
 

@@ -1,57 +1,277 @@
 """Tests for qmm.core.structure module."""
 
 import json
+import warnings
+from pathlib import Path
+from unittest.mock import patch
+import networkx as nx
 import pytest
 import sympy as sp
+from qmm.core.helper import get_nodes
+from qmm.core.press import adjoint_matrix
+from qmm.extensions.effects import define_input_output as from_effects
+from qmm.extensions.life import life_expectancy_change
 
 from qmm.core.structure import (
     import_digraph,
+    define_input_output,
     create_matrix,
     create_equations,
     nodes_table,
     edges_table,
 )
 
+
 # =============================================================================
 # import_digraph()
 # =============================================================================
 
-def test_import_digraph_from_dict_inline_data():
+@pytest.mark.parametrize("attributes", [
+    {}, {"sign": 0}, {"sign": True}, {"sign": "-1"}, {"sign": None},
+    {"arrows": None}, {"arrows": "to"}, {"arrows": {}},
+    {"arrows": {"to": "to"}, "sign": -1},
+    {"arrows": {"to": {"type": "box"}}, "sign": -1},
+    {"arrows": {"to": {"type": []}}},
+])
+def test_import_digraph_rejects_invalid_signs_and_arrows(attributes):
     data = {
-        "nodes": [{"id": "A"}, {"id": "B"}],
-        "edges": [
-            {"from": "A", "to": "B", "arrows": {"to": {"type": "triangle"}}},
-        {"from": "B", "to": "A", "arrows": {"to": {"type": "circle"}}}
-    ]
+        "nodes": [{"id": "A"}],
+        "edges": [{"from": "A", "to": "A", **attributes}],
     }
-    G = import_digraph(data, file_path=False)
-    result = (G['A']['B']['sign'], G['B']['A']['sign'])
-    expected = (1, -1)
+    with pytest.raises(ValueError, match="A.*A"):
+        import_digraph(data)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_import_digraph_derives_roles(reverse):
+    data = {
+        "nodes": [{"id": n, "category": "output", "label": "Same"}
+                  for n in ("I", "S", "O")],
+        "edges": [{"from": a, "to": b, "sign": -1}
+                  for a, b in [("I", "S"), ("S", "S"), ("S", "O")]],
+    }
+    if reverse:
+        data["nodes"].reverse()
+        data["edges"].reverse()
+    graph = import_digraph(data)
+    result = nx.get_node_attributes(graph, "category")
+    expected = {"I": "input", "S": "state", "O": "output"}
+    assert result == expected
+    assert nx.is_frozen(graph)
+    assert all(node["category"] == "output" for node in data["nodes"])
+
+
+def test_import_digraph_rejects_disconnected_model():
+    data = {
+        "nodes": [{"id": n} for n in ("A", "B", "Z")],
+        "edges": [{"from": a, "to": b, "sign": -1}
+                  for a, b in [("A", "A"), ("A", "B"), ("B", "A"), ("Z", "Z")]],
+    }
+    expected = r"Disconnected model: \['A', 'B'\]; \['Z'\]"
+    with pytest.raises(ValueError, match=expected):
+        import_digraph(data)
+
+
+@pytest.mark.parametrize("first, second", [("B", "B"), ("A", "A"), (1, "1")])
+def test_import_digraph_rejects_duplicate_edges(first, second):
+    data = {
+        "nodes": [{"id": "A"}, {"id": "B"}, {"id": "1"}],
+        "edges": [{"from": "A", "to": target, "sign": 1} for target in (first, second)],
+    }
+    expected = f"Duplicate edge: A -> {second}"
+    with pytest.raises(ValueError, match=expected):
+        import_digraph(data)
+
+
+@pytest.mark.parametrize("data, expected", [
+    ({"nodes": [{"id": "A"}]}, "Model needs nodes and edges"),
+    ({"edges": []}, "Model needs nodes and edges"),
+    ({"nodes": [{"label": "A"}], "edges": []}, "Node needs id: {'label': 'A'}"),
+    ({"nodes": [{"id": "A"}], "edges": [{"to": "A", "sign": 1}]}, "Edge needs from and to: {'to': 'A', 'sign': 1}"),
+    ({"nodes": [{"id": "A"}], "edges": [{"from": "A", "to": "B", "sign": 1}]}, "Unknown node: A -> B"),
+    ({"nodes": [{"id": "A"}], "edges": [{"from": "B", "to": "A", "sign": 1}]}, "Unknown node: B -> A"),
+])
+def test_import_digraph_rejects_incomplete_models(data, expected):
+    with pytest.raises(ValueError) as error:
+        import_digraph(data)
+    result = str(error.value)
     assert result == expected
 
 
-def test_import_digraph_from_file_tmp_path(tmp_path):
+@pytest.mark.parametrize("first, second", [("A", "A"), (1, "1")])
+def test_import_digraph_rejects_duplicate_node_ids(first, second):
+    data = {"nodes": [{"id": first}, {"id": second}], "edges": []}
+    expected = f"Duplicate node: {second}"
+    with pytest.raises(ValueError, match=expected):
+        import_digraph(data)
+
+
+@pytest.mark.parametrize("attributes, expected, corrected", [
+    ({"sign": 1}, 1, False),
+    ({"sign": -1.0}, -1, False),
+    ({"arrows": {"to": {"type": "triangle"}}}, 1, False),
+    ({"arrows": {"to": {"type": "circle"}}, "sign": -1}, -1, False),
+    ({"arrows": {"to": {"type": "triangle"}}, "sign": -1}, 1, True),
+    ({"arrows": {"to": {"type": "circle"}}, "sign": 1}, -1, True),
+])
+def test_import_digraph_from_dict(attributes, expected, corrected):
+    data = {
+        "nodes": [{"id": "A"}],
+        "edges": [{"id": "e1", "from": "A", "to": "A", **attributes}],
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        G = import_digraph(data)
+    result = create_matrix(G, form="signed")
+    assert result == sp.Matrix([[expected]])
+    assert create_matrix(G, form="symbolic") == sp.Matrix([[expected * sp.Symbol("a_A,A")]])
+    assert G["A"]["A"] == {**attributes, "id": "e1", "sign": expected,
+                            "dashes": False, "title": None}
+    assert len(caught) == int(corrected)
+    if corrected:
+        assert "A -> A" in str(caught[0].message)
+
+
+@pytest.mark.parametrize("path_type", [str, Path])
+def test_import_digraph_from_file(tmp_path, path_type):
+    data = {"nodes": [{"id": "X"}], "edges": [{"from": "X", "to": "X", "sign": -1}], "meta": {"title": "X"}}
     path = tmp_path / "model.json"
-    path.write_text(json.dumps({"nodes": [{"id": "X"}], "edges": []}))
-    G = import_digraph(str(path), file_path=True)
-    result = G.number_of_nodes()
-    expected = 1
-    assert result == expected
+    path.write_text(json.dumps(data))
+    result = import_digraph(path_type(path))
+    expected = import_digraph(data)
+    assert result.graph == expected.graph
+    assert list(result.nodes(data=True)) == list(expected.nodes(data=True))
+    assert list(result.edges(data=True)) == list(expected.edges(data=True))
 
 
-def test_import_digraph_node_attributes_inline_data():
+def test_import_digraph_does_not_parse_json_text():
+    data = {"nodes": [{"id": "X"}], "edges": [{"from": "X", "to": "X", "sign": -1}]}
+    with pytest.raises(OSError):
+        import_digraph(json.dumps(data))
+
+
+def test_import_digraph_keeps_attributes():
     data = {
         "nodes": [{"id": "A", "label": "Node A"}, {"id": "B"}],
-        "edges": []
+        "edges": [{"from": "A", "to": "A", "sign": -1}, {"from": "A", "to": "B", "sign": 1}],
+        "meta": {"title": "Model", "description": "Context"},
+        "references": ["Source"],
+        "custom": {"units": "biomass"},
     }
-    G = import_digraph(data, file_path=False)
+    G = import_digraph(data)
     result = G.nodes['A']['label']
     expected = 'Node A'
     assert result == expected
+    result = G.graph
+    expected = {
+        "meta": {"title": "Model", "description": "Context"},
+        "references": ["Source"],
+        "custom": {"units": "biomass"},
+    }
+    assert result == expected
+
+# =============================================================================
+# define_input_output()
+# =============================================================================
+
+def test_define_input_output_categories_snowshoe_io(snowshoe_io):
+    categorized = define_input_output(snowshoe_io)
+    result = {node: data['category'] for node, data in categorized.nodes(data=True)}
+    expected = {
+        'R': 'state',
+        'C': 'state',
+        'P': 'state',
+        'Inp1': 'input',
+        'Inp2': 'input',
+        'Out1': 'output',
+        'Out2': 'output',
+    }
+    assert result == expected
+
+
+def test_define_input_output_rejects_invalid_nodes(disconnected_graph):
+    disconnected_graph.add_edge('D', 'E', sign=1)
+    disconnected_graph.add_node('F')
+    with pytest.raises(ValueError, match=r"Invalid nodes: \['C', 'D', 'E', 'F'\]"):
+        define_input_output(disconnected_graph)
+    assert list(disconnected_graph) == ['A', 'B', 'C', 'D', 'E', 'F']
+
+
+def test_define_input_output_equal_components_keep_state(snowshoe):
+    G = nx.compose(nx.DiGraph(snowshoe), nx.relabel_nodes(nx.DiGraph(snowshoe), {'R': 'X', 'C': 'Y', 'P': 'Z'}))
+    result = set(nx.get_node_attributes(define_input_output(G), "category").values())
+    expected = {'state'}
+    assert result == expected
+
+
+def test_define_input_output_rejects_non_graph():
+    with pytest.raises(TypeError) as exc_info:
+        define_input_output("not a graph")
+    result = str(exc_info.value)
+    expected = "Input must be a networkx.DiGraph."
+    assert result == expected
+
+
+def test_define_input_output_cyclic_inputs_become_state(cyclic_inputs_graph):
+    G = define_input_output(cyclic_inputs_graph)
+    assert set(get_nodes(G, "state")) >= {"I1", "I2"}
+
+
+def test_define_input_output_classifies_feedthrough(snowshoe_io_with_direct_edge):
+    graph = define_input_output(snowshoe_io_with_direct_edge)
+    result = nx.get_node_attributes(graph, "category")
+    expected = {
+        "R": "state", "C": "state", "P": "state",
+        "Inp1": "input", "Inp2": "input", "Out1": "output", "Out2": "output",
+    }
+    assert result == expected
+
+
+@pytest.mark.parametrize("nodes", ['A', 'AB', 'ABCD'])
+def test_define_input_output_rejects_feedback_free_chain(nodes):
+    graph = nx.DiGraph()
+    graph.add_nodes_from(nodes)
+    graph.add_edges_from(zip(nodes, nodes[1:]), sign=1)
+    with pytest.raises(ValueError) as error:
+        define_input_output(graph)
+    result = str(error.value)
+    expected = f"Invalid nodes: {list(nodes)}"
+    assert result == expected
+
+
+def test_define_input_output_rejects_non_unit_signs():
+    G = nx.DiGraph()
+    G.add_edge('A', 'B', sign=0.5)
+    with pytest.raises(ValueError, match="Edge signs must be"):
+        define_input_output(G)
+
+
+def test_define_input_output_overwrites_preset_categories():
+    G = nx.DiGraph()
+    G.add_edge('R', 'R', sign=-1)
+    G.add_edge('Inp', 'R', sign=1)
+    G.add_edge('R', 'Out', sign=1)
+    G.nodes['Inp']['category'] = 'output'
+    Gd = define_input_output(G)
+    assert (Gd.nodes['Inp']['category'], Gd.nodes['R']['category'], Gd.nodes['Out']['category']) == ('input', 'state', 'output')
+
+
+def test_define_input_output_importable():
+    assert define_input_output is from_effects
 
 # =============================================================================
 # create_matrix()
 # =============================================================================
+
+@pytest.mark.parametrize("function", [create_matrix, adjoint_matrix, life_expectancy_change])
+def test_create_matrix_rejects_invalid_form(snowshoe, function):
+    with pytest.raises(ValueError, match="^Invalid form"):
+        function(snowshoe, form="invalid")
+
+
+def test_create_matrix_rejects_invalid_matrix_type(snowshoe):
+    with pytest.raises(ValueError, match="^Invalid matrix type. Choose 'A', 'B', 'C', 'D'.$"):
+        create_matrix(snowshoe, matrix_type="invalid")
 
 def test_create_matrix_form_signed_snowshoe(snowshoe):
     A = create_matrix(snowshoe, form='signed')
@@ -89,7 +309,12 @@ def test_create_matrix_form_binary_snowshoe(snowshoe):
 
 
 def test_create_matrix_form_signed_matrix_B_snowshoe_io(snowshoe_io):
-    B = create_matrix(snowshoe_io, form='signed', matrix_type='B')
+    with patch('qmm.core.structure.nx.all_simple_paths', wraps=nx.all_simple_paths) as paths:
+        B = create_matrix(snowshoe_io, form='signed', matrix_type='B')
+    for call in paths.call_args_list:
+        graph, source, target = call.args
+        assert all(node in (source, target) or data['category'] == 'input'
+                   for node, data in graph.nodes(data=True))
     result = (B.shape, B)
     expected = ((3, 2), sp.Matrix([
         [1, 0],
@@ -100,7 +325,12 @@ def test_create_matrix_form_signed_matrix_B_snowshoe_io(snowshoe_io):
 
 
 def test_create_matrix_form_signed_matrix_C_snowshoe_io(snowshoe_io):
-    C = create_matrix(snowshoe_io, form='signed', matrix_type='C')
+    with patch('qmm.core.structure.nx.all_simple_paths', wraps=nx.all_simple_paths) as paths:
+        C = create_matrix(snowshoe_io, form='signed', matrix_type='C')
+    for call in paths.call_args_list:
+        graph, source, target = call.args
+        assert all(node in (source, target) or data['category'] == 'output'
+                   for node, data in graph.nodes(data=True))
     result = (C.shape, C)
     expected = ((2, 3), sp.Matrix([
         [0, -1, 1],
@@ -147,6 +377,27 @@ def test_create_matrix_form_symbolic_matrix_D_snowshoe_io(snowshoe_io):
     expected = sp.Matrix([
         [0, 0],
         [0, 0]])
+    assert result == expected
+
+
+@pytest.mark.parametrize('form, expected', [
+    ('symbolic', sp.Matrix([[sp.Symbol('d_Out1,Inp1'), 0], [0, 0]])),
+    ('signed', sp.Matrix([[1, 0], [0, 0]])),
+    ('binary', sp.Matrix([[1, 0], [0, 0]])),
+])
+def test_create_matrix_matrix_D_snowshoe_io_with_direct_edge(snowshoe_io_with_direct_edge, form, expected):
+    result = create_matrix(snowshoe_io_with_direct_edge, form=form, matrix_type='D')
+    assert result == expected
+
+
+def test_create_matrix_form_symbolic_matrix_D_io_chain_with_direct_edge(io_chain_with_direct_edge):
+    result = create_matrix(io_chain_with_direct_edge, form='symbolic', matrix_type='D')
+    b_BA = sp.Symbol('b_B,A')
+    d_EB = sp.Symbol('d_E,B')
+    c_FE = sp.Symbol('c_F,E')
+    expected = sp.Matrix([
+        [-b_BA * d_EB,        -d_EB],
+        [-b_BA * d_EB * c_FE, -d_EB * c_FE]])
     assert result == expected
 
 
@@ -238,6 +489,16 @@ def test_create_matrix_form_symbolic_mesocosm(mesocosm):
 # create_equations()
 # =============================================================================
 
+def test_create_equations_form_output_without_inputs():
+    graph = nx.DiGraph()
+    graph.add_node('X', category='state')
+    graph.add_node('Y', category='output')
+    graph.add_edge('X', 'X', sign=-1)
+    graph.add_edge('X', 'Y', sign=1)
+    assert create_equations(graph, form='output') == sp.Matrix([
+        sp.Symbol('c_Y,X') * sp.Symbol('x_X')])
+
+
 def test_create_equations_form_state_snowshoe(snowshoe):
     result = create_equations(snowshoe, form='state')
     x_R = sp.Symbol('x_R')
@@ -325,7 +586,23 @@ def test_create_equations_form_output_snowshoe_io(snowshoe_io):
     assert result == expected
 
 
-def test_create_equations_form_output_no_outputs_snowshoe(snowshoe):
+def test_create_equations_form_output_snowshoe_io_with_direct_edge(snowshoe_io_with_direct_edge):
+    result = create_equations(snowshoe_io_with_direct_edge, form='output')
+    x_C = sp.Symbol('x_C')
+    x_P = sp.Symbol('x_P')
+    u_Inp1 = sp.Symbol('u_Inp1')
+    c_Out1_C = sp.Symbol('c_Out1,C')
+    c_Out1_P = sp.Symbol('c_Out1,P')
+    c_Out2_C = sp.Symbol('c_Out2,C')
+    d_Out1_Inp1 = sp.Symbol('d_Out1,Inp1')
+    expected = sp.Matrix([
+        -c_Out1_C * x_C + c_Out1_P * x_P + d_Out1_Inp1 * u_Inp1,
+        c_Out2_C * x_C
+    ])
+    assert result == expected
+
+
+def test_create_equations_form_output_rejects_no_outputs(snowshoe):
     with pytest.raises(ValueError, match="No output nodes"):
         create_equations(snowshoe, form='output')
 
@@ -333,7 +610,7 @@ def test_create_equations_form_output_no_outputs_snowshoe(snowshoe):
 # nodes_table() and edges_table()
 # =============================================================================
 
-def test_nodes_table_snowshoe_io(snowshoe_io):
+def test_nodes_table_category_counts_snowshoe_io(snowshoe_io):
     result = nodes_table(snowshoe_io)
     assert len(result) == 7
     assert 'Node' in result.columns
@@ -347,7 +624,7 @@ def test_nodes_table_snowshoe_io(snowshoe_io):
     output_rows = result[result['Category'] == 'Output']
     assert len(output_rows) == 2
 
-def test_edges_table_snowshoe_io(snowshoe_io):
+def test_edges_table_columns_snowshoe_io(snowshoe_io):
     result = edges_table(snowshoe_io)
     assert len(result) > 0
     assert 'Edge' in result.columns
@@ -358,7 +635,13 @@ def test_edges_table_snowshoe_io(snowshoe_io):
     assert 'Description' in result.columns
     assert '+' in result['Sign'].values or '-' in result['Sign'].values
 
-def test_create_equations_form_invalid_snowshoe(snowshoe):
+def test_create_matrix_rejects_invalid_nodes(disconnected_graph):
+    disconnected_graph.nodes['C']['category'] = 'invalid'
+    with pytest.raises(ValueError, match=r"Invalid nodes: \['C'\]"):
+        create_matrix(disconnected_graph)
+
+
+def test_create_equations_rejects_invalid_form(snowshoe):
     with pytest.raises(ValueError, match="form must be either 'state' or 'output'"):
         create_equations(snowshoe, form='invalid')
 
@@ -376,3 +659,16 @@ def test_edges_table_input_to_output_edge(direct_input_output_graph):
 def test_edges_table_non_standard_sign(non_standard_sign_graph):
     result = edges_table(non_standard_sign_graph)
     assert '0.5' in result['Sign'].values
+
+
+def test_define_input_output_remove_disconnected(snowshoe):
+    G = nx.DiGraph(snowshoe)
+    G.add_edge('Z', 'Z', sign=-1)
+    result = nx.get_node_attributes(define_input_output(G), "category")
+    expected = {'R': 'state', 'C': 'state', 'P': 'state', 'Z': 'state'}
+    assert result == expected
+    with pytest.warns(UserWarning, match=r"Dropped nodes: \['Z'\]"):
+        result = nx.get_node_attributes(define_input_output(G, remove_disconnected=True), "category")
+    expected = {'R': 'state', 'C': 'state', 'P': 'state'}
+    assert result == expected
+    assert list(G) == ['R', 'C', 'P', 'Z']

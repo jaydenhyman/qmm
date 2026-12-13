@@ -1,6 +1,7 @@
 """Core functions for model development and analysis."""
 
 from .structure import (
+    define_input_output,
     import_digraph,
     nodes_table,
     edges_table,
@@ -46,10 +47,12 @@ from .helper import (
     get_negative,
     get_weight,
     sign_determinacy,
+    get_dashed_alternatives,
 )
 
 __all__ = [
     # structure.py
+    "define_input_output",
     "import_digraph",
     "nodes_table",
     "edges_table",
@@ -87,4 +90,5 @@ __all__ = [
     "get_negative",
     "get_weight",
     "sign_determinacy",
+    "get_dashed_alternatives",
 ] 

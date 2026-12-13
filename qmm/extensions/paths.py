@@ -431,7 +431,7 @@ def path_metrics(G: nx.DiGraph, source: str, target: str) -> pd.DataFrame:
 
 _PATHWAY_COLUMNS = ["Length", "Path", "Sign", "Present", "Positive", "Negative", "Zero", "Mean", "Standard deviation",
                     "5th percentile", "Lower quartile", "Median", "Upper quartile", "95th percentile", "Dominant", "Undefined"]
-_DRAW_COLUMNS = ["Draw", "Structure", "Path", "Present", "Effect", "Share"]
+_DRAW_COLUMNS = ["Draw", "Structure", "Path", "Present", "Effect", "Contribution"]
 
 def _simulate_pathway_effects(
     G: nx.DiGraph,
@@ -535,17 +535,21 @@ def pathway_effects(
         draws: Return one row per draw and path instead of the summary table.
 
     Returns:
-        pd.DataFrame: The summary table by default. A path's share in a draw is its effect
-        divided by the sum of the absolute effects of every path, so it carries the path's sign
-        and the shares of a draw sum to its net over absolute effect. A draw in which every path
-        has zero effect has no shares. The table gives pathway length, sign, share of draws
+        pd.DataFrame: The summary table by default. A path's contribution in a draw is
+        $c_p = P_p F_{\\bar p} / \\sum_q |P_q F_{\\bar q}|$, where $P_p$ is the product of the
+        link strengths along path $p$ and $F_{\\bar p} = \\det(-A_{\\bar p})$ is the feedback of
+        the state nodes off the path, so $c_p$ lies in [-1, 1] and carries the path's sign. The
+        contributions of a draw sum to its net over summed absolute effects, also in [-1, 1],
+        and Effect is the path's term of $(-A)^{-1}_{ij}$. A draw in which every path has zero
+        effect has no contributions. The table gives pathway length, sign, share of draws
         containing every link of the path, sign frequencies, the mean, standard deviation and
-        5th, 25th, 50th, 75th and 95th percentiles of the share over draws with shares, the
-        share of those draws in which the path has the largest absolute effect (Dominant),
-        and the share of draws without shares (Undefined), sorted by mean absolute share.
+        5th, 25th, 50th, 75th and 95th percentiles of the contribution over draws with
+        contributions, the share of those draws in which the path has the largest absolute
+        effect (Dominant), and the share of draws without contributions (Undefined), sorted by
+        mean absolute contribution.
         With draws=True, the table gives the draw's index in the stable simulations, the bit
         mask of its present uncertain interactions (Structure), the path, whether every link
-        of the path is present, and the path's effect and share.
+        of the path is present, and the path's effect and contribution.
 
     References:
         - Levins, R. (1974). The qualitative analysis of partially specified systems. Annals of the New York Academy of Sciences 231, 123–138.
@@ -599,7 +603,7 @@ def pathway_effects(
                 "Path": [tuple(path) for path in path_nodes] * len(terms),
                 "Present": present.ravel(),
                 "Effect": terms.ravel(),
-                "Share": shares.ravel(),
+                "Contribution": shares.ravel(),
             }
         )
     signs = np.sign(terms)

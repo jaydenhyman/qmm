@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Changes since 0.7.0:
+
+- `pathway_effects(..., draws=True)` renames `Share` to `Contribution`, each path's signed contribution to the net effect.
+
 ## 0.7.0
 
 Changes since 0.6.0:

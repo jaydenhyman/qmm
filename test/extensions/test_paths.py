@@ -538,7 +538,7 @@ def test_pathway_effects_share_percentiles_inp1_out1_snowshoe_io(snowshoe_io):
 def test_pathway_effects_summary_matches_draws_inp1_out1_snowshoe_io(snowshoe_io):
     kwargs = dict(source="Inp1", target="Out1", n_sim=300, seed=1)
     table = pathway_effects(snowshoe_io, **kwargs)
-    shares = pathway_effects(snowshoe_io, draws=True, **kwargs).groupby("Path", sort=False)["Share"]
+    shares = pathway_effects(snowshoe_io, draws=True, **kwargs).groupby("Path", sort=False)["Contribution"]
     result = (table["Mean"].tolist(), table["Standard deviation"].tolist(), table["Path"].tolist())
     expected = (shares.mean()[table["Path"]].tolist(), shares.std()[table["Path"]].tolist(),
                 shares.apply(lambda share: share.abs().mean()).sort_values(ascending=False).index.tolist())
@@ -548,7 +548,7 @@ def test_pathway_effects_summary_matches_draws_inp1_out1_snowshoe_io(snowshoe_io
 def test_pathway_effects_draws_shares_sum_to_net_over_absolute_inp1_out1_snowshoe_io(snowshoe_io):
     table = pathway_effects(snowshoe_io, "Inp1", "Out1", n_sim=300, seed=1, draws=True)
     draws = table.groupby("Draw")
-    result = draws["Share"].sum().to_numpy()
+    result = draws["Contribution"].sum().to_numpy()
     expected = (draws["Effect"].sum() / draws["Effect"].apply(lambda effect: effect.abs().sum())).to_numpy()
     assert len(table) == 300 * 4 and np.allclose(result, expected)
 
@@ -650,7 +650,7 @@ def test_pathway_effects_no_path_returns_empty_table(self_limited_pair):
 
 def test_pathway_effects_draws_no_path_returns_empty_table(self_limited_pair):
     result = pathway_effects(self_limited_pair, "A", "B", n_sim=10, draws=True)
-    assert result.empty and list(result.columns) == ["Draw", "Structure", "Path", "Present", "Effect", "Share"]
+    assert result.empty and list(result.columns) == ["Draw", "Structure", "Path", "Present", "Effect", "Contribution"]
 
 
 def test_pathway_effects_follows_graph_edits(self_limited_pair):

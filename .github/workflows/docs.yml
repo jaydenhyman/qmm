@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  pull_request:
 
 jobs:
   deploy:
@@ -17,10 +18,15 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v1
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install dependencies
         run: uv pip install -e .[docs] --system
 
+      - name: Build documentation
+        if: github.event_name == 'pull_request'
+        run: mkdocs build --strict
+
       - name: Deploy to GitHub Pages
-        run: mkdocs gh-deploy --force --clean 
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: mkdocs gh-deploy --force --clean

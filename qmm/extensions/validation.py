@@ -59,6 +59,8 @@ def marginal_likelihood(
                           observe=_parse_observations(observe) if observe else None,
                           uncertain_interactions=uncertain_interactions, pair_reciprocal=pair_reciprocal,
                           condition=False):
+        if not sims["n_stable"]:
+            continue
         likelihood += sum(sims["valid_sims"]) / sims["n_stable"]
         count += 1
     return likelihood / count
@@ -187,6 +189,8 @@ def posterior_predictions(
                           perturb=pert, observe=observations, presample=presample,
                           uncertain_interactions=uncertain_interactions, pair_reciprocal=pair_reciprocal,
                           max_attempts=max_attempts):
+        if not any(sims["valid_sims"]):
+            continue
         effects = np.asarray(sims["effects"])[sims["valid_sims"], :n_total]
         positive += np.mean(effects > 0, axis=0)
         negative += np.mean(effects < 0, axis=0)

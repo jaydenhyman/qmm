@@ -244,7 +244,7 @@ def numerical_simulations(
         sp.Matrix: Average proportion of positive and negative responses
 
     Raises:
-        ValueError: If mode is invalid.
+        ValueError: If mode is invalid or the model has no state nodes.
 
     Examples:
         ```python
@@ -279,9 +279,11 @@ def numerical_simulations(
     if mode not in ("dominant", "absolute", "positive", "match_adjoint"):
         raise ValueError("Invalid mode. Choose 'dominant', 'absolute', 'positive', 'match_adjoint'.")
 
+    state_nodes = get_nodes(G, "state")
+    if not state_nodes:
+        raise ValueError("Model needs state nodes")
     rng = np.random.RandomState(seed)
     A = create_matrix(G, form="symbolic", matrix_type="A")
-    state_nodes = get_nodes(G, "state")
     n = len(state_nodes)
     symbols = sorted(list(A.free_symbols), key=str)
     A_sp = sp.lambdify(symbols, A)

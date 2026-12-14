@@ -4,13 +4,16 @@ from qmm.extensions import simulations_table as from_extensions
 from unittest.mock import patch
 from qmm.extensions.validation import marginal_likelihood
 
+import warnings
+
 import pytest
 import sympy as sp
 import numpy as np
 import pandas as pd
 import networkx as nx
 
-from qmm.core.helper import get_nodes
+from qmm.core.helper import get_nodes, list_to_digraph
+from qmm.core.stability import simulation_stability
 from qmm.core.structure import create_matrix
 from qmm.extensions.effects import define_input_output
 from qmm.extensions.effects import (
@@ -437,6 +440,16 @@ def test_get_simulations_rejects_invalid_presses_and_observations(snowshoe_io, k
 def test_get_simulations_rejects_no_state_nodes(io_only_graph):
     with pytest.raises(ValueError, match="^Model needs state nodes$"):
         get_simulations(io_only_graph, n_sim=50, perturb=('I', 1), seed=42)
+
+
+@pytest.mark.parametrize("simulate", [
+    lambda G: numerical_simulations(G, n_sim=10),
+    lambda G: numerical_simulations(G, n_sim=0),
+    lambda G: simulation_stability(G, n_sim=10),
+])
+def test_simulations_reject_no_state_nodes(io_only_graph, simulate):
+    with pytest.raises(ValueError, match="^Model needs state nodes$"):
+        simulate(io_only_graph)
 
 
 @pytest.mark.parametrize('max_attempts', [None, 1])
@@ -963,26 +976,57 @@ def test_simulate_enumerate_yields_each_structure_snowshoe_dashed(snowshoe_dashe
     assert result == expected
     assert len({batch["structures"][0] for batch in batches}) == 4
     assert all(batch["attempts"] == 10 for batch in batches)
-    with pytest.raises(RuntimeError, match="Matched 9/10 draws"):
-        get_simulations(snowshoe_dashed, n_sim=10, uncertain_interactions="enumerate", max_attempts=9,
-                        presample=lambda symbols: strengths)
+    with pytest.warns(UserWarning, match="matched 9/10 draws"):
+        sims = get_simulations(snowshoe_dashed, n_sim=10, uncertain_interactions="enumerate", max_attempts=9,
+                               presample=lambda symbols: strengths)
+    assert (len(sims["effects"]), sims["attempts"]) == (36, 36)
 
 
-def test_simulate_enumerate_drops_structures_without_matches_fork(fork):
+def test_simulate_enumerate_counts_structures_without_matches_fork(fork):
     G = nx.DiGraph(fork)
     G['A']['B']['dashes'] = True
-    with pytest.warns(UserWarning, match="^No matching draws for structure 0$"):
+    with pytest.warns(UserWarning, match="^Structure 0 matched 0/20 draws within max_attempts$"):
         batches = list(_simulate(G, n_sim=20, seed=1, perturb=('A', 1), observe=(('B', 1),),
-                                 uncertain_interactions="enumerate"))
-    result = [(batch["structures"][0], sum(batch["valid_sims"])) for batch in batches]
-    expected = [(1, 20)]
+                                 uncertain_interactions="enumerate", max_attempts=50))
+    result = [(batch["attempts"], batch["n_stable"], sum(batch["valid_sims"])) for batch in batches]
+    expected = [(50, 50, 0), (batches[1]["attempts"], batches[1]["attempts"], 20)]
     assert result == expected
+
+
+def test_get_simulations_enumerate_totals_include_structure_without_matches():
+    # Without the dashed A -> B, B never responds to A, and the structure is always stable.
+    G = list_to_digraph([[-1, 0], [1, -1]], ["A", "B"]).copy()
+    G['A']['B']['dashes'] = True
+    with pytest.warns(UserWarning, match="^Structure 0 matched 0/20 draws"):
+        sims = get_simulations(G, n_sim=20, seed=1, perturb=('A', 1), observe=(('B', 1),),
+                               uncertain_interactions="enumerate", max_attempts=60, return_samples=True)
+    stable_with_link = sims["n_stable"] - 60
+    result = (sims["attempts"] - 60, sum(sims["valid_sims"]), len(sims["samples"]["a_B,A"]))
+    expected = (stable_with_link, 20, sims["n_stable"])
+    assert result == expected
+    assert sims["prop_stable"] == sims["n_stable"] / sims["attempts"]
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_simulate_enumerate_keeps_partial_structures_across_seeds(seed):
+    # With the dashed B -> A, the positive loop is stable in about half the draws.
+    G = list_to_digraph([[-1, 1], [1, -1]], ["A", "B"]).copy()
+    G['B']['A']['dashes'] = True
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        batches = list(_simulate(G, n_sim=20, seed=seed, perturb=('A', 1), uncertain_interactions="enumerate",
+                                 max_attempts=30))
+        sims = get_simulations(G, n_sim=20, seed=seed, uncertain_interactions="enumerate", max_attempts=30)
+    assert len(batches) == 2
+    assert batches[0]["n_stable"] == batches[0]["attempts"] == 20
+    assert 0 < batches[1]["n_stable"] < 20 and batches[1]["attempts"] == 30
+    assert sims["attempts"] == 50
 
 
 def test_simulate_enumerate_raises_without_matching_structure_self_limited_pair(self_limited_pair):
     G = self_limited_pair
     G.add_edge('A', 'B', sign=1, dashes=True)
-    with pytest.warns(UserWarning, match="No matching draws"):
+    with pytest.warns(UserWarning, match="matched 0/5 draws"):
         with pytest.raises(RuntimeError, match="^No structure matched the observations$"):
             list(_simulate(G, n_sim=5, seed=1, perturb=('A', 1), observe=(('B', -1),),
                            uncertain_interactions="enumerate"))

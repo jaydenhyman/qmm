@@ -405,10 +405,10 @@ def test_posterior_predictions_enumerate_averages_structures_equally(fork):
     assert result == expected
 
 
-def test_posterior_predictions_enumerate_drops_structure_without_matches_fork(fork):
+def test_posterior_predictions_enumerate_skips_structure_without_matches_fork(fork):
     G = nx.DiGraph(fork)
     G['A']['B']['dashes'] = True
-    with pytest.warns(UserWarning, match="No matching draws for structure 0"):
+    with pytest.warns(UserWarning, match="Structure 0 matched 0/20 draws"):
         result = posterior_predictions(G, 'A:+', 'B:+', n_sim=20, seed=1, uncertain_interactions="enumerate")
     expected = sp.Matrix([1.0, 1.0, 1.0])
     assert result == expected

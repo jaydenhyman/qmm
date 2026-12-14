@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Changes since 0.7.1:
+
+- Enumerating uncertain interactions keeps every structure. A structure that stops short of `n_sim` at `max_attempts` is kept with the draws it found and a warning naming it, instead of being dropped when it has no match or failing the run when it has some. Its attempts and stable draws now count in `attempts`, `n_stable` and `prop_stable`, which were overstated when a structure was dropped. The run fails only if no structure has a matching draw.
+- Averages taken per structure (`posterior_predictions`, `marginal_likelihood`, `simulation_effects` and the sign probabilities in `mutual_information`) skip a structure with no usable draw, as before. `mutual_information` still counts its stability in the posterior weights.
+- `numerical_simulations` and `simulation_stability` raise `ValueError("Model needs state nodes")` for a model with no state nodes, as `get_simulations` does.
+
+### Migration
+
+Enumerated runs that raised `RuntimeError` when a structure fell short of `n_sim` now complete with a warning; check `attempts` or the warnings to find short structures. Callers that caught the `No matching draws` warning must match `Structure <code> matched <k>/<n_sim> draws` instead.
+
 ## 0.7.1
 
 Changes since 0.7.0:

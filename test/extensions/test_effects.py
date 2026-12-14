@@ -1039,7 +1039,7 @@ def test_enumerate_keeps_structure_without_stable_draws():
     expected = (5, True, 5)
     assert result == expected
     assert effects == sp.Matrix([[1.0, 1.0], [1.0, 1.0]])
-    assert likelihood == 1.0
+    assert likelihood == 0.5
     assert list(information["Mutual information"]) == [0, 0]
 
 

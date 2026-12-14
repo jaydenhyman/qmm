@@ -6,6 +6,7 @@ import numpy as np
 import networkx as nx
 from qmm.extensions.effects import get_simulations
 from qmm.core.structure import define_input_output
+from qmm.core.helper import list_to_digraph
 import sympy as sp
 from qmm.extensions.validation import (
     marginal_likelihood,
@@ -418,4 +419,15 @@ def test_compare_model_alternatives_pairs_reciprocal_edges_snowshoe_dashed(snows
     df = compare_model_alternatives(snowshoe_dashed, perturb='C:+', observe='P:-', n_sim=50, seed=1)
     result = (len(df), all((row[('R', 'P')] == "\u2713") == (row[('P', 'R')] == "\u2713") for _, row in df.iterrows()))
     expected = (4, True)
+    assert result == expected
+
+
+def test_marginal_likelihood_enumerate_counts_never_stable_structures_as_zero():
+    # Without B's self-limitation the positive A-B loop is never stable; the dashed A -> C does not change that.
+    G = list_to_digraph([[-1, 1, 0], [1, -1, 0], [1, 0, -1]], ["A", "B", "C"]).copy()
+    G['B']['B']['dashes'] = True
+    G['A']['C']['dashes'] = True
+    with pytest.warns(UserWarning, match="matched 0/5 draws"):
+        result = marginal_likelihood(G, 'A:+', 'B:+', n_sim=5, seed=1, uncertain_interactions="enumerate")
+    expected = 0.5
     assert result == expected

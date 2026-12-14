@@ -627,6 +627,8 @@ def simulation_stability(
     """
     if isinstance(n_sim, (bool, np.bool_)) or not isinstance(n_sim, (int, np.integer)) or n_sim <= 0:
         raise ValueError("n_sim must be a positive integer")
+    if not get_nodes(G, "state"):
+        raise ValueError("Model needs state nodes")
 
     A = create_matrix(G, "signed")
     A = sp.matrix2numpy(A).astype(int)

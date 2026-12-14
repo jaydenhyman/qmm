@@ -265,7 +265,7 @@ def get_simulations(
         return_samples: Include coefficient strengths for each stable draw.
         uncertain_interactions: 'sample' draws a probability uniformly from 0 to 1 for each attempt,
             then keeps each uncertain interaction independently with that probability.
-            'enumerate' visits every combination and collects n_sim draws for each.
+            'enumerate' visits every combination and collects up to n_sim draws for each.
         pair_reciprocal: Keep or drop reciprocal dashed edges together.
         max_attempts: Maximum draws attempted per batch; defaults to 100 * n_sim.
         condition: Require observation matches to reach n_sim. Use False to estimate
@@ -281,8 +281,10 @@ def get_simulations(
 
     Raises:
         ValueError: Invalid sampling options or incompatible node categories.
-        RuntimeError: A batch cannot reach n_sim within max_attempts. An enumerated
-            structure with no matching draw is dropped with a warning; if none remain, raises.
+        RuntimeError: A sampled batch cannot reach n_sim within max_attempts, or no
+            enumerated structure has a matching draw. An enumerated structure that stops
+            short of n_sim at max_attempts is kept with the draws it found and a warning,
+            so its attempts and stable draws stay in attempts, n_stable and prop_stable.
 
     Examples:
         ```python
@@ -452,7 +454,7 @@ def _simulate(
     }
 
     variants = itertools.product((False, True), repeat=len(interactions)) if uncertain_interactions == "enumerate" else (None,)
-    yielded = False
+    matched = 0
     for present in variants:
         effects, valid_sims, samples, structure_ids = [], [], [], []
         attempts, drawn = 0, 0
@@ -476,12 +478,12 @@ def _simulate(
                 if return_samples:
                     samples.append(values)
             drawn += effect is not None and (not condition or valid_sims[-1])
-        if drawn == 0 and present is not None and condition and observe:
-            warnings.warn(f"No matching draws for structure {get_zero_effect_mask(present)[0]}", stacklevel=3)
-            continue
+        if drawn < n_sim and present is None:
+            raise RuntimeError(f"Maximum iterations reached. Matched {drawn}/{n_sim} draws.")
         if drawn < n_sim:
-            label = f" for structure {get_zero_effect_mask(present)[0]}" if present is not None else ""
-            raise RuntimeError(f"Maximum iterations reached{label}. Matched {drawn}/{n_sim} draws.")
+            # Keep a short structure so its attempts and stable draws stay in the totals.
+            warnings.warn(f"Structure {get_zero_effect_mask(present)[0]} matched {drawn}/{n_sim} draws within max_attempts", stacklevel=3)
+        matched += drawn
 
         result = {
             "effects": effects,
@@ -498,7 +500,7 @@ def _simulate(
         }
         if return_samples:
             n_samples = len(samples)
-            sample_array = np.asarray(samples)
+            sample_array = np.asarray(samples).reshape(n_samples, len(symbols_sampled))
             result_samples = {}
             for sym in symbols_all:
                 if sym in sample_functions:
@@ -508,10 +510,10 @@ def _simulate(
                     idx = sampled_index[sym]
                     result_samples[str(sym)] = sample_array[:, idx].copy()
             result["samples"] = result_samples
-        yielded = True
         yield result
-    if not yielded:
-        raise RuntimeError("No structure matched the observations")
+    if not matched:
+        raise RuntimeError("No structure matched the observations" if condition and observe
+                           else "No structure produced a stable draw")
 
 
 def _sign_counts(effects) -> Tuple[np.ndarray, np.ndarray]:
@@ -573,6 +575,8 @@ def simulation_effects(
     positive, negative, count = 0, 0, 0
     for sims in _simulate(G, n_sim, dist, seed, presample=presample,
                           uncertain_interactions=uncertain_interactions, pair_reciprocal=pair_reciprocal):
+        if not sims["n_stable"]:
+            continue
         pos, neg = _sign_counts(sims["effects"])
         positive += pos / sims["n_stable"]
         negative += neg / sims["n_stable"]

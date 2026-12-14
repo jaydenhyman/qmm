@@ -37,6 +37,8 @@ def marginal_likelihood(
         dist: Distribution for sampling ('uniform', 'weak', 'moderate', 'strong', 'uniform_two_oom')
         seed: Random seed
         uncertain_interactions: Sample uncertain interactions, or average every structure equally.
+            With 'enumerate', each structure scores its matching draws over its stable draws.
+            A structure that is never stable scores 0, so it lowers the average.
         pair_reciprocal: Keep or drop reciprocal dashed edges together.
 
     Returns:
@@ -59,7 +61,8 @@ def marginal_likelihood(
                           observe=_parse_observations(observe) if observe else None,
                           uncertain_interactions=uncertain_interactions, pair_reciprocal=pair_reciprocal,
                           condition=False):
-        likelihood += sum(sims["valid_sims"]) / sims["n_stable"]
+        # A structure that is never stable counts as 0.
+        likelihood += sum(sims["valid_sims"]) / sims["n_stable"] if sims["n_stable"] else 0.0
         count += 1
     return likelihood / count
 
@@ -187,6 +190,8 @@ def posterior_predictions(
                           perturb=pert, observe=observations, presample=presample,
                           uncertain_interactions=uncertain_interactions, pair_reciprocal=pair_reciprocal,
                           max_attempts=max_attempts):
+        if not any(sims["valid_sims"]):
+            continue
         effects = np.asarray(sims["effects"])[sims["valid_sims"], :n_total]
         positive += np.mean(effects > 0, axis=0)
         negative += np.mean(effects < 0, axis=0)

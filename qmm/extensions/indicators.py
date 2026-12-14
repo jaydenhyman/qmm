@@ -71,14 +71,17 @@ def mutual_information(models: Union[nx.DiGraph, List[nx.DiGraph]], perturb: str
         response_nodes = get_nodes(G, "state") + get_nodes(G, "output")
         node_indices = [response_nodes.index(node) for node in nodes]
         sign_probabilities = np.zeros((len(nodes), 3))
-        stability, batches = 0.0, 0
+        stability, batches, sampled = 0.0, 0, 0
         for sims in _simulate(G, n_sim=n_sim, dist=dist, seed=seed, perturb=perturb_tuple,
                               uncertain_interactions=uncertain_interactions, pair_reciprocal=pair_reciprocal):
-            effects = np.sign(np.asarray(sims["effects"])[:, node_indices])
-            sign_probabilities += (effects[..., None] == (-1, 0, 1)).mean(axis=0)
             stability += sims["prop_stable"]
             batches += 1
-        probabilities.append(sign_probabilities / batches)
+            if not len(sims["effects"]):
+                continue
+            effects = np.sign(np.asarray(sims["effects"])[:, node_indices])
+            sign_probabilities += (effects[..., None] == (-1, 0, 1)).mean(axis=0)
+            sampled += 1
+        probabilities.append(sign_probabilities / sampled)
         model_weights.append(stability / batches)
     if include_null:
         rng = np.random.RandomState(seed)

@@ -29,10 +29,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
+# The docs requirements are split by Python version: mkdocstrings 1.0.8 and the
+# matching mkdocs-material and pymdown-extensions releases need Python 3.11 or
+# later, while the package still supports Python 3.10 (requires-python >=3.10).
 docs = [
     "mkdocs>=1.6,<2",
-    # The docs toolchain from mkdocstrings 1.0.8 on needs Python 3.11 or later,
-    # so Python 3.10 keeps the older versions with pymdown-extensions below 12.2.
     "mkdocs-material>=9.5,<9.8; python_version < '3.11'",
     "mkdocs-material>=9.8,<10; python_version >= '3.11'",
     "mkdocstrings[python]>=0.24,<1.0.7; python_version < '3.11'",
@@ -40,7 +41,7 @@ docs = [
     "mkdocstrings-python>=2.0.11,<3; python_version >= '3.11'",
     "pymdown-extensions<12.2; python_version < '3.11'",
     "pymdown-extensions>=12.2,<15; python_version >= '3.11'",
-    "mkdocs-jupyter",
+    "mkdocs-jupyter>=0.25",
     "mkdocs-autorefs>=1.4",
     "ruff",
 ]

@@ -3,6 +3,7 @@
 from qmm.extensions import simulations_table as from_extensions
 from unittest.mock import patch
 from qmm.extensions.validation import marginal_likelihood
+from qmm.extensions.indicators import mutual_information
 
 import warnings
 
@@ -1021,6 +1022,25 @@ def test_simulate_enumerate_keeps_partial_structures_across_seeds(seed):
     assert batches[0]["n_stable"] == batches[0]["attempts"] == 20
     assert 0 < batches[1]["n_stable"] < 20 and batches[1]["attempts"] == 30
     assert sims["attempts"] == 50
+
+
+def test_enumerate_keeps_structure_without_stable_draws():
+    # Without B's self-limitation the positive A-B loop is never stable.
+    G = list_to_digraph([[-1, 1], [1, -1]], ["A", "B"]).copy()
+    G['B']['B']['dashes'] = True
+    with pytest.warns(UserWarning, match="^Structure 0 matched 0/5 draws"):
+        sims = get_simulations(G, n_sim=5, seed=1, perturb=('A', 1), uncertain_interactions="enumerate",
+                               return_samples=True)
+        effects = simulation_effects(G, n_sim=5, seed=1, uncertain_interactions="enumerate")
+        likelihood = marginal_likelihood(G, 'A:+', 'B:+', n_sim=5, seed=1, uncertain_interactions="enumerate")
+        information = mutual_information(G, 'A:+', n_sim=5, seed=1, uncertain_interactions="enumerate",
+                                         weights="posterior")
+    result = (sims["n_stable"], sims["attempts"] > 500, len(sims["samples"]["a_B,B"]))
+    expected = (5, True, 5)
+    assert result == expected
+    assert effects == sp.Matrix([[1.0, 1.0], [1.0, 1.0]])
+    assert likelihood == 1.0
+    assert list(information["Mutual information"]) == [0, 0]
 
 
 def test_simulate_enumerate_raises_without_matching_structure_self_limited_pair(self_limited_pair):
